@@ -70,6 +70,8 @@ impl Doc {
     }
 }
 
+// A tree has few nodes: the size of each matters less than reading them simply.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum NodeKind {
     Folder {
@@ -295,7 +297,7 @@ impl Collection {
         let value = convert::write_request(&request, Some(&doc.value));
         let changed = write_doc(&path, doc, value)?;
         node.name = request.name.clone();
-        *current = Box::new(request);
+        **current = request;
         Ok(changed)
     }
 
@@ -645,7 +647,7 @@ impl Collection {
             if fresh == *doc {
                 return Ok(false);
             }
-            *request = Box::new(convert::read_request(&fresh.value));
+            **request = convert::read_request(&fresh.value);
             node.name = request.name.clone();
             *doc = fresh;
             return Ok(true);

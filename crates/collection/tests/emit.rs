@@ -1,5 +1,6 @@
 //! The writer against files written by the `yaml` npm package with Bruno's options.
 //! The fixtures were made with `yaml` 2.9.1, the version Bruno uses.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::Path;
 

@@ -1,4 +1,5 @@
 //! A whole collection on disk: opening, saving without changes, and editing it.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
 
