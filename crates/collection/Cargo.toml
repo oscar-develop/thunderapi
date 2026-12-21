@@ -1,0 +1,26 @@
+[package]
+name = "thunderapi-collection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+description = "ThunderAPI collections: reads and writes OpenCollection YAML folders as Bruno does, without losing what it doesn't know."
+
+[dependencies]
+indexmap.workspace = true
+log.workspace = true
+notify.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+yaml-rust2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

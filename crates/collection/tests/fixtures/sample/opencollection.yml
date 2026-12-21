@@ -1,0 +1,29 @@
+opencollection: 1.0.0
+
+info:
+  name: Sample
+  version: "1"
+
+request:
+  headers:
+    - name: User-Agent
+      value: thunderapi-tests
+  auth:
+    type: bearer
+    token: "{{token}}"
+  variables:
+    - name: baseUrl
+      value: https://example.com
+
+docs:
+  content: |-
+    # Sample
+
+    A collection for the tests.
+  type: text/markdown
+bundled: false
+extensions:
+  bruno:
+    ignore:
+      - node_modules
+      - .git

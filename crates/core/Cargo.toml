@@ -1,0 +1,26 @@
+[package]
+name = "thunderapi-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+description = "ThunderAPI core: settings, storage, secrets and the messaging between the window and the workers. No UI."
+
+[dependencies]
+directories.workspace = true
+keyring.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

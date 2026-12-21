@@ -1,0 +1,105 @@
+list:
+  - plain
+  - with space
+  - ""
+  - "  lead"
+  - "trail  "
+  - "true"
+  - "false"
+  - "True"
+  - "null"
+  - "Null"
+  - "~"
+  - yes
+  - no
+  - on
+  - "123"
+  - "-12"
+  - "1.5"
+  - "1e3"
+  - "0x1F"
+  - "0o17"
+  - ".inf"
+  - "-.inf"
+  - ".nan"
+  - "007"
+  - "+1"
+  - 1_000
+  - "a: b"
+  - a:b
+  - "a #b"
+  - a#b
+  - "#comment"
+  - "- dash"
+  - -dash
+  - "? q"
+  - ?q
+  - ": c"
+  - "{x}"
+  - "[y]"
+  - x{y}
+  - "&anchor"
+  - "*alias"
+  - "!tag"
+  - "|pipe"
+  - ">gt"
+  - "%pct"
+  - "@at"
+  - "`tick"
+  - "'single'"
+  - '"double"'
+  - it's
+  - say "hi"
+  - both ' and "
+  - |-
+    line1
+    line2
+  - |
+    line1
+    line2
+  - |+
+    line1
+    line2
+
+  - |-
+    
+    lead nl
+  - |2-
+      indented
+    next
+  - tab	here
+  - unicode ñ ç € 😀
+  - "ctrl\x01char"
+  - back\slash
+  - "{{baseUrl}}/users"
+  - "{{token}}"
+  - https://api.example.com/v1?x=1&y=2
+  - https://x.com/#frag
+  - Bearer {{token}}
+  - application/json
+  - res.status
+  - eq 200
+  - "x:"
+  - "x: "
+  - key:value
+  - " "
+  - 2024-01-01
+  - 2024-01-01T10:00:00Z
+  - 12:30
+  - 1:2
+  - "- "
+  - "a\r\nb"
+  - null value
+  - "{"
+  - "}"
+  - "[]"
+  - "{}"
+  - "!"
+  - "  "
+  - "end with colon:"
+  - has, comma
+  - "trailing #"
+  - a - b
+  - <html>
+  - =
+  - http://localhost:3000

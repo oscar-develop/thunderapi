@@ -1,0 +1,17 @@
+opencollection: 1.0.0
+
+info:
+  name: Demo
+  version: "1"
+config:
+  proxy:
+    inherit: true
+
+request:
+  headers: []
+
+docs:
+  content: hi
+  type: text/markdown
+bundled: false
+extensions: {}

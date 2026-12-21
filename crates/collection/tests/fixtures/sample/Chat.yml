@@ -1,0 +1,7 @@
+info:
+  name: Chat
+  type: websocket
+  seq: 2
+
+websocket:
+  url: wss://example.com/chat

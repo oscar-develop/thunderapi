@@ -1,0 +1,66 @@
+<!--
+  ThunderAPI MSI for companies and deployment through GPO or Intune. WiX Toolset 5.
+
+  Installs for the whole machine (in Program Files) and without questions:
+    msiexec /i ThunderAPI-x64.msi /qn
+  A new version replaces the previous one (MajorUpgrade).
+
+  Built by package.ps1:
+    wix build thunderapi.wxs -arch x64|arm64 -d Version=1.0.0 -d SourceExe=<path to the exe> -o <msi>
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- UpgradeCode: never change, it links every version. -->
+  <Package Name="ThunderAPI"
+           Manufacturer="Thundercode"
+           Version="$(var.Version)"
+           UpgradeCode="8CC377A5-07E2-4F6D-A503-E1619295C2F5"
+           Scope="perMachine"
+           Language="1033"
+           Compressed="yes">
+    <SummaryInformation Description="ThunderAPI - fast native Git client" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of ThunderAPI is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="ThunderAPI.ico" SourceFile="..\..\assets\brand\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="ThunderAPI.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://thundercode.es/thunderapi" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/oscar-develop/thunderapi/issues" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="ThunderAPI" />
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="ThunderAPI">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Component>
+        <File Id="ThunderAPIExe" Source="$(var.SourceExe)" Name="thunderapi.exe" KeyPath="yes" />
+      </Component>
+      <Component>
+        <File Source="..\..\LICENSE-MIT" />
+      </Component>
+      <Component>
+        <File Source="..\..\LICENSE-APACHE" />
+      </Component>
+    </ComponentGroup>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="83873F5D-BA22-4EE1-9970-D671F3BE8B06">
+        <Shortcut Id="StartMenu"
+                  Name="ThunderAPI"
+                  Description="Fast native Git client"
+                  Target="[INSTALLFOLDER]thunderapi.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="ThunderAPI.ico" />
+        <RegistryValue Root="HKMU" Key="Software\Thundercode\ThunderAPI" Name="StartMenuShortcut"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+  </Fragment>
+</Wix>

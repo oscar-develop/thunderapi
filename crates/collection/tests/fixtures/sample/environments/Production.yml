@@ -1,0 +1,5 @@
+name: Production
+color: "#e11d48"
+variables:
+  - name: baseUrl
+    value: https://api.example.com

@@ -1,0 +1,109 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core",
+    "crates/collection",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+publish = false
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/oscar-develop/thunderapi"
+homepage = "https://thundercode.es/thunderapi"
+authors = ["Thundercode"]
+
+[workspace.dependencies]
+thunderapi-core = { path = "crates/core" }
+thunderapi-collection = { path = "crates/collection" }
+thunderapi-engine = { path = "crates/engine" }
+thunderapi-compare = { path = "crates/compare" }
+thunderapi-import = { path = "crates/import" }
+
+anyhow = "1"
+base64 = "0.23"
+# JavaScript for the scripts and tests of the collections: written in Rust, no C toolchain.
+boa_engine = "0.22"
+bytes = "1"
+cookie_store = "0.22"
+criterion = "0.8"
+directories = "6"
+eframe = { version = "0.38.1", default-features = false, features = [
+    "glow",
+    "default_fonts",
+    "system_fonts",
+    "clipboard",
+    "links",
+    "accesskit",
+    "x11",
+    "wayland",
+] }
+egui_kittest = "0.38.1"
+env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+hmac = "0.13"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "ico", "webp"] }
+indexmap = { version = "2", features = ["serde"] }
+jiff = "1"
+keyring = "4"
+log = "0.4"
+md-5 = "0.11"
+notify = "9"
+quick-xml = "0.43"
+rand = "0.10"
+# Native file dialogs. On Linux, through the desktop portal (no GTK).
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+# Every request. rustls with aws-lc-rs; no OpenSSL.
+reqwest = { version = "0.13", default-features = false, features = [
+    "rustls",
+    "http2",
+    "charset",
+    "gzip",
+    "brotli",
+    "deflate",
+    "zstd",
+    "stream",
+    "multipart",
+    "socks",
+    "system-proxy",
+] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-pemfile = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+serde_json_path = "0.7"
+sha1 = "0.11"
+sha2 = "0.11"
+similar = "3"
+# System language for the first launch.
+sys-locale = "0.3"
+syntect = { version = "5", default-features = false, features = ["default-syntaxes", "regex-fancy", "parsing"] }
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "macros", "io-util", "fs"] }
+tokio-util = "0.7"
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+# Reading the YAML of the collections. Writing is ours (see crates/collection/src/yaml/emit.rs).
+yaml-rust2 = "0.13"
+zeroize = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+# Dependencies are optimized in development too: unoptimized egui and boa are far too slow.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
