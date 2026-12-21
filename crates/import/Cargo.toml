@@ -1,0 +1,25 @@
+[package]
+name = "thunderapi-import"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+description = "ThunderAPI importers: Postman, Insomnia, OpenAPI/Swagger, HAR and cURL to OpenCollection YAML. No UI."
+
+[dependencies]
+thunderapi-collection.workspace = true
+thunderapi-engine.workspace = true
+log.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

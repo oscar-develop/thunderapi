@@ -2,6 +2,8 @@
 //! sending it, scripts, assertions and the runner. Nothing here knows about the interface.
 
 pub mod auth;
+pub mod codegen;
+pub mod curl;
 pub mod dynamic;
 pub mod exec;
 pub mod http;
