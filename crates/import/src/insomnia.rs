@@ -100,7 +100,7 @@ fn v4(doc: &Json) -> Result<Imported, ImportError> {
     let base_id = base.map(|b| s(b, "_id")).unwrap_or_default();
     let mut defaults = Defaults::default();
     if let Some(b) = base {
-        defaults.vars = data_vars(b.get("data"), "", &mut report);
+        defaults.vars = data_vars(b.get("data"), "");
     }
     let environments = resources
         .iter()
@@ -109,7 +109,7 @@ fn v4(doc: &Json) -> Result<Imported, ImportError> {
         })
         .map(|e| Environment {
             name: s(e, "name"),
-            variables: data_vars(e.get("data"), "", &mut report),
+            variables: data_vars(e.get("data"), ""),
             ..Environment::default()
         })
         .collect();
@@ -168,11 +168,11 @@ fn v5(doc: &Json) -> Result<Imported, ImportError> {
     let mut defaults = Defaults::default();
     let mut environments = Vec::new();
     if let Some(env) = doc.get("environments") {
-        defaults.vars = data_vars(env.get("data"), "", &mut report);
+        defaults.vars = data_vars(env.get("data"), "");
         for sub in arr(env.get("subEnvironments")) {
             environments.push(Environment {
                 name: s(sub, "name"),
-                variables: data_vars(sub.get("data"), "", &mut report),
+                variables: data_vars(sub.get("data"), ""),
                 ..Environment::default()
             });
         }
@@ -190,7 +190,7 @@ fn v5(doc: &Json) -> Result<Imported, ImportError> {
 }
 
 /// Insomnia's environments are JSON objects; nested objects become `a.b` names.
-fn data_vars(data: Option<&Json>, prefix: &str, report: &mut Report) -> Vec<Variable> {
+fn data_vars(data: Option<&Json>, prefix: &str) -> Vec<Variable> {
     let Some(Json::Object(map)) = data else {
         return Vec::new();
     };
@@ -202,7 +202,7 @@ fn data_vars(data: Option<&Json>, prefix: &str, report: &mut Report) -> Vec<Vari
             format!("{prefix}.{k}")
         };
         match v {
-            Json::Object(_) => out.extend(data_vars(Some(v), &name, report)),
+            Json::Object(_) => out.extend(data_vars(Some(v), &name)),
             Json::Array(_) => out.push(Variable::new(name, v.to_string())),
             other => out.push(Variable::new(name, normalize_vars(&text(Some(other))))),
         }

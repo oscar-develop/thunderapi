@@ -1,0 +1,14 @@
+{
+  "_type": "export",
+  "__export_format": 4,
+  "resources": [
+    { "_id": "wrk_1", "_type": "workspace", "parentId": null, "name": "Weather" },
+    { "_id": "env_1", "_type": "environment", "parentId": "wrk_1", "name": "Base", "data": { "host": "https://weather.example.test", "keys": { "api": "abc" } } },
+    { "_id": "fld_1", "_type": "request_group", "parentId": "wrk_1", "name": "Forecast" },
+    { "_id": "req_1", "_type": "request", "parentId": "fld_1", "name": "Today", "method": "GET",
+      "url": "{{ _.host }}/today", "headers": [{ "name": "X-Key", "value": "{{ _.keys.api }}" }],
+      "parameters": [{ "name": "city", "value": "Girona" }], "body": {} },
+    { "_id": "req_2", "_type": "request", "parentId": "wrk_1", "name": "Report", "method": "POST",
+      "url": "{{ _.host }}/report", "body": { "mimeType": "application/json", "text": "{\"ok\": true}" } }
+  ]
+}

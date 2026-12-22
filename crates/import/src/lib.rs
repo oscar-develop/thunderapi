@@ -4,14 +4,6 @@
 //! a report of what could not be brought over; [`write`] saves it as a new collection. Nothing
 //! of the imported files is run: not cURL commands, not scripts, not commands of the system.
 
-// TODO: tidy these lints in the importers (left as they are for now).
-#![allow(
-    clippy::large_enum_variant,
-    clippy::ptr_arg,
-    clippy::only_used_in_recursion,
-    clippy::let_and_return
-)]
-
 pub mod har;
 pub mod insomnia;
 pub mod openapi;
@@ -23,6 +15,8 @@ use serde_json::Value as Json;
 use thunderapi_collection::{Collection, CollectionInfo, Environment, Folder, Request};
 
 #[derive(Clone, Debug, PartialEq)]
+// A folder is larger than a boxed request; trees are small, so the size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum Item {
     Folder { folder: Folder, children: Vec<Item> },
     Request(Box<Request>),

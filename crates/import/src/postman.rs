@@ -179,7 +179,7 @@ fn url(v: &Json) -> (String, Vec<Param>) {
     }
 }
 
-fn body(b: &Json, headers: &mut Vec<KeyValue>, report: &mut Report, name: &str) -> Body {
+fn body(b: &Json, headers: &mut [KeyValue], report: &mut Report, name: &str) -> Body {
     let mode = s(b, "mode");
     if b.get("disabled").and_then(Json::as_bool) == Some(true) {
         return Body::None;
@@ -298,9 +298,9 @@ fn auth(a: &Json, report: &mut Report) -> Auth {
             .map(|(_, v)| normalize_vars(&text(Some(v))))
             .unwrap_or_default()
     };
-    let out = match kind.as_str() {
-        "noauth" | "" => return Auth::None,
-        "inherit" => return Auth::Inherit,
+    match kind.as_str() {
+        "noauth" | "" => Auth::None,
+        "inherit" => Auth::Inherit,
         "basic" => {
             let mut x = Auth::new("basic");
             x.set_field("username", &get("username"));
@@ -394,10 +394,9 @@ fn auth(a: &Json, report: &mut Report) -> Auth {
             report.warnings.push(format!(
                 "the authentication \"{other}\" is not supported; it was left as none"
             ));
-            return Auth::None;
+            Auth::None
         }
-    };
-    out
+    }
 }
 
 fn scripts(events: &[Json], owner: &str, report: &mut Report) -> Scripts {
