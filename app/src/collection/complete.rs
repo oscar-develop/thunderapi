@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::{TextEditOutput, TextEditState};
 use eframe::egui::{
-    Align2, Area, Frame, Id, Key, Modifiers, Order, RichText, Sense, TextEdit, Ui, vec2,
+    Align2, Area, Frame, Id, Key, Modifiers, Order, Pos2, RichText, Sense, TextEdit, Ui, vec2,
 };
 use thunderapi_core::Text;
 use thunderapi_core::search::fold;
@@ -84,7 +84,7 @@ struct Open {
     to: usize,
 }
 
-fn byte_at(text: &str, chars: usize) -> usize {
+pub fn byte_at(text: &str, chars: usize) -> usize {
     text.char_indices()
         .nth(chars)
         .map_or(text.len(), |(i, _)| i)
@@ -158,6 +158,61 @@ pub fn show(
     (output, changed)
 }
 
+/// A list under the text being written: each row with its name and, at the right, a detail. Only
+/// the rows around the one in turn are drawn. Returns the one clicked.
+pub fn popup(
+    ui: &Ui,
+    key: Id,
+    at: Pos2,
+    rows: &[(&str, &str)],
+    current: usize,
+    footer: impl FnOnce(&mut Ui),
+) -> Option<usize> {
+    let p = palette(ui);
+    let mut picked = None;
+    let first = current
+        .saturating_sub(SHOWN / 2)
+        .min(rows.len().saturating_sub(SHOWN));
+    Area::new(key)
+        .order(Order::Foreground)
+        .pivot(Align2::LEFT_TOP)
+        .constrain(true)
+        .fixed_pos(at)
+        .show(ui.ctx(), |ui| {
+            Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_max_width(340.0);
+                ui.spacing_mut().item_spacing.y = 1.0;
+                for (i, (name, detail)) in rows.iter().enumerate().skip(first).take(SHOWN) {
+                    let (rect, row) = ui.allocate_exact_size(vec2(340.0, 24.0), Sense::click());
+                    if i == current {
+                        ui.painter().rect_filled(rect, 5.0, p.selection);
+                    } else if row.hovered() {
+                        ui.painter().rect_filled(rect, 5.0, p.hover);
+                    }
+                    let job = line_job(name, theme::mono(), p.ink, 190.0);
+                    let galley = ui.painter().layout_job(job);
+                    let y = rect.center().y - galley.size().y / 2.0;
+                    let left = rect.left() + 8.0;
+                    let end = left + galley.size().x;
+                    ui.painter().galley((left, y).into(), galley, p.ink);
+                    if !detail.is_empty() {
+                        let room = rect.right() - 8.0 - end - 16.0;
+                        let job = line_job(detail, theme::small(), p.muted, room);
+                        let galley = ui.painter().layout_job(job);
+                        let at = rect.right() - 8.0 - galley.size().x;
+                        let y = rect.center().y - galley.size().y / 2.0;
+                        ui.painter().galley((at, y).into(), galley, p.muted);
+                    }
+                    if row.is_pointer_button_down_on() {
+                        picked = Some(i);
+                    }
+                }
+                footer(ui);
+            });
+        });
+    picked
+}
+
 fn list(ui: &mut Ui, id: Id, text: &mut String, names: &Names, output: &TextEditOutput) -> bool {
     let key = id.with("complete");
     let response = &output.response.response;
@@ -186,47 +241,19 @@ fn list(ui: &mut Ui, id: Id, text: &mut String, names: &Names, output: &TextEdit
     if open.options.is_empty() {
         return false;
     }
-    let p = palette(ui);
     let caret = output.galley.pos_from_cursor(CCursor::new(from));
     let below = output.galley_pos + caret.left_bottom().to_vec2() + vec2(-8.0, 6.0);
-    let mut picked = None;
-    Area::new(key)
-        .order(Order::Foreground)
-        .pivot(Align2::LEFT_TOP)
-        .constrain(true)
-        .fixed_pos(below)
-        .show(ui.ctx(), |ui| {
-            Frame::popup(ui.style()).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                for (i, name) in open.options.iter().enumerate() {
-                    let (rect, row) = ui.allocate_exact_size(vec2(340.0, 24.0), Sense::click());
-                    if i == open.at {
-                        ui.painter().rect_filled(rect, 5.0, p.selection);
-                    } else if row.hovered() {
-                        ui.painter().rect_filled(rect, 5.0, p.hover);
-                    }
-                    let job = line_job(name, theme::mono(), p.ink, 190.0);
-                    let galley = ui.painter().layout_job(job);
-                    let y = rect.center().y - galley.size().y / 2.0;
-                    let left = rect.left() + 8.0;
-                    let end = left + galley.size().x;
-                    ui.painter().galley((left, y).into(), galley, p.ink);
-                    if let Some(known) = names.known.get(name) {
-                        let room = rect.right() - 8.0 - end - 16.0;
-                        let job = line_job(&known.value, theme::small(), p.muted, room);
-                        let galley = ui.painter().layout_job(job);
-                        let at = rect.right() - 8.0 - galley.size().x;
-                        let y = rect.center().y - galley.size().y / 2.0;
-                        ui.painter().galley((at, y).into(), galley, p.muted);
-                    }
-                    if row.is_pointer_button_down_on() {
-                        picked = Some(name.clone());
-                    }
-                }
-            });
-        });
-    let Some(name) = picked else { return false };
-    accept(ui, id, text, &open, &name);
+    let rows: Vec<(&str, &str)> = open
+        .options
+        .iter()
+        .map(|name| {
+            let value = names.known.get(name).map_or("", |k| k.value.as_str());
+            (name.as_str(), value)
+        })
+        .collect();
+    let picked = popup(ui, key, below, &rows, open.at, |_| {});
+    let Some(row) = picked else { return false };
+    accept(ui, id, text, &open, &open.options[row]);
     ui.data_mut(|d| d.remove::<Open>(key));
     ui.memory_mut(|m| m.request_focus(id));
     true

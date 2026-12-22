@@ -1409,6 +1409,54 @@ mod tests {
     }
 
     #[test]
+    fn a_script_is_written_with_help() {
+        let config = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let request = Request::new("One", "GET", "http://localhost");
+        let mut h = with_requests(config.path(), dir.path(), vec![request]);
+        page(&mut h).section = crate::collection::request::Section::Tests;
+        h.run_steps(3);
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .click();
+        h.run_steps(3);
+        for text in ["tes", "t"] {
+            h.event(egui::Event::Text(text.into()));
+            h.run_steps(3);
+        }
+        h.key_press(Key::Tab);
+        h.run_steps(3);
+        h.event(egui::Event::Text("ok".into()));
+        h.run_steps(3);
+        assert_eq!(
+            page(&mut h).draft.scripts.tests,
+            "test(\"ok\", () => {\n  \n});"
+        );
+        // From the list, where the cursor is.
+        h.get_by_label(tr(i18n::SCRIPT_REFERENCE)).click();
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "res.status")
+            .click();
+        h.run_steps(3);
+        assert!(
+            page(&mut h)
+                .draft
+                .scripts
+                .tests
+                .starts_with("test(\"okres.status\"")
+        );
+        // A new line keeps the indent.
+        page(&mut h).draft.scripts.tests = String::new();
+        h.run_steps(3);
+        h.event(egui::Event::Text("  if (a) {".into()));
+        h.run_steps(3);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        h.event(egui::Event::Text("1;".into()));
+        h.run_steps(2);
+        assert_eq!(page(&mut h).draft.scripts.tests, "  if (a) {\n    1;");
+    }
+
+    #[test]
     fn every_page_draws_in_a_small_window() {
         let config = tempfile::tempdir().unwrap();
         let dir = tempfile::tempdir().unwrap();

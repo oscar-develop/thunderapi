@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use boa_engine::property::Attribute;
 use boa_engine::{
-    Context, JsArgs, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Source, js_string,
+    Context, JsArgs, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Script, Source,
+    js_string,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
@@ -400,6 +401,38 @@ fn run_here(program: &Program, state: &State, limits: Limits) -> Result<State, S
     Ok(out)
 }
 
+/// Something in a script that is not JavaScript.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fault {
+    /// From 1.
+    pub line: usize,
+    pub message: String,
+}
+
+/// Reads a script without running it. It may need a big stack, as [`run`] does: not for the
+/// thread of a window.
+pub fn check(code: &str) -> Option<Fault> {
+    // As it runs: the body of an async function, in a line of its own.
+    let whole = format!("(async function (req, res, bru, test, expect) {{\n{code}\n}})");
+    let mut ctx = Context::default();
+    let error = Script::parse(Source::from_bytes(&whole), None, &mut ctx).err()?;
+    let text = error.to_string();
+    let text = text.lines().next().unwrap_or_default();
+    let text = text.strip_prefix("SyntaxError: ").unwrap_or(text);
+    let (message, line) = match text.rsplit_once(" at line ") {
+        Some((message, rest)) => {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            (message, digits.parse::<usize>().unwrap_or(2))
+        }
+        None => (text, 2),
+    };
+    let last = code.split('\n').count();
+    Some(Fault {
+        line: line.saturating_sub(1).clamp(1, last),
+        message: message.to_owned(),
+    })
+}
+
 /// Runs `program` on `state`. Errors of the scripts are in the returned state (`errors`); this
 /// only fails if the runtime couldn't run at all or the time ran out.
 pub fn run(program: &Program, state: State, host: Host, limits: Limits) -> Result<State, String> {
@@ -469,6 +502,16 @@ mod tests {
             .insert("base".into(), Json::String("http://wrong".into()));
         vars.env_name = "Local".into();
         State::new(draft(), vars)
+    }
+
+    #[test]
+    fn a_script_is_read_without_running_it() {
+        assert_eq!(check("const r = await bru.sleep(1);\nreturn;"), None);
+        assert_eq!(check(""), None);
+        let fault = check("const a = 1;\nconst b = ;\n").unwrap();
+        assert_eq!(fault.line, 2, "{fault:?}");
+        let fault = check("test(\"x\", () => {\n").unwrap();
+        assert!(fault.line <= 2, "{fault:?}");
     }
 
     fn no_host() -> Host {

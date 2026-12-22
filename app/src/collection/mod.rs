@@ -10,6 +10,8 @@ pub mod folder;
 pub mod request;
 pub mod response;
 pub mod runner;
+pub mod script;
+pub mod script_api;
 pub mod sidebar;
 pub mod socket;
 

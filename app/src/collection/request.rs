@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::fields::{self, Lang, Names, RowAction};
 use super::response::ResponseView;
+use super::script;
 use super::socket::Socket;
 use crate::i18n::{self, tr};
 use crate::theme::{self, Palette, palette};
@@ -355,6 +356,8 @@ impl RequestTab {
     fn section_ui(&mut self, ui: &mut Ui, cx: &EditCx<'_>, acts: &mut Vec<Act>) {
         let p = palette(ui);
         let key = self.key;
+        let answer = self.outcome.as_ref().and_then(|o| o.response.as_ref());
+        let answer = answer.map(|r| &r.body[..]);
         let r = &mut self.draft;
         match self.section {
             Section::Messages => {
@@ -455,28 +458,25 @@ impl RequestTab {
                 } else {
                     &mut r.scripts.before
                 };
-                fields::code(
-                    ui,
-                    &format!("script{key}{}", self.after_script),
-                    text,
-                    Lang::Js,
-                    18,
-                    None,
-                );
+                let cx = script::Cx {
+                    names: cx.names,
+                    after: self.after_script,
+                    answer,
+                };
+                let salt = format!("script{key}{}", self.after_script);
+                script::editor(ui, &salt, text, 18, &cx);
                 ui.label(RichText::new(tr(i18n::SCRIPT_HELP)).small().color(p.muted));
             }
             Section::Assert => {
                 fields::assertions(ui, &format!("assert{key}"), &mut r.assertions, cx.names);
             }
             Section::Tests => {
-                fields::code(
-                    ui,
-                    &format!("tests{key}"),
-                    &mut r.scripts.tests,
-                    Lang::Js,
-                    18,
-                    None,
-                );
+                let cx = script::Cx {
+                    names: cx.names,
+                    after: true,
+                    answer,
+                };
+                script::editor(ui, &format!("tests{key}"), &mut r.scripts.tests, 18, &cx);
                 ui.label(RichText::new(tr(i18n::TESTS_HELP)).small().color(p.muted));
             }
             Section::Docs => {

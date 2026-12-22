@@ -104,7 +104,9 @@ where it comes from.
 <img alt="The environments editor: two environments, and the variables of one with the box that makes a value secret" src="docs/readme/thunderapi-environments.png" width="100%">
 
 **Scripts.** JavaScript with Bruno's API (`req`, `res`, `bru`, `test`, `expect`), running in an embedded engine with no
-access to your files or programs, a time limit and an optional ban on sending requests. What is supported is listed in
+access to your files or programs, a time limit and an optional ban on sending requests. The editor colours the code,
+suggests the API, your variables and the fields of the last answer while you write, points out what is not valid
+JavaScript, and has a searchable list of everything a script can use, with examples. What is supported is listed in
 [docs/SCRIPTING.md](docs/SCRIPTING.md).
 
 **Import and code.** Import Postman (collections v2.0 and v2.1, and environments), Insomnia (v4 and v5), OpenAPI 3 and

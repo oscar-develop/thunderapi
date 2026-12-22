@@ -47,6 +47,11 @@ fresh context in its own thread, with limits on loops and recursion and a time l
 as JSON. Bruno's API (`req`, `res`, `bru`, `test`, `expect`) is written in a small JavaScript prelude on top. The cost is
 that npm modules (`require`) are not available; [SCRIPTING.md](SCRIPTING.md) lists what is.
 
+**The suggestions of the script editor come from a table, not from the engine.** `script_api.rs` has every name with how
+it is called and its explanation in the three languages; the suggestions, the tooltips and the list under the editor read
+it, and a test compares it with the real API, in both directions. The syntax check is Boa's own parser, on a thread of
+its own and once the text has rested for a moment.
+
 **OAuth 2.0 tokens live in memory.** They are fetched when asked (or automatically before a request, if the request
 says so), refreshed with their refresh token, and forgotten when ThunderAPI closes. The authorization-code and implicit
 flows open the system browser and wait on a loopback address (`http://127.0.0.1:…`); a desktop app can't catch a

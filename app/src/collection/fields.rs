@@ -23,6 +23,7 @@ use crate::widgets::icons::{self, icon_button};
 
 use super::complete;
 pub use super::complete::Names;
+use super::script_api;
 
 /// Paints `{{name}}` in a line of text.
 fn var_job(text: &str, names: &Names, p: &Palette, font: FontId, wrap: f32) -> LayoutJob {
@@ -123,6 +124,14 @@ fn spans(text: &str, lang: Lang) -> Option<Arc<Vec<highlight::LineSpans>>> {
     let computed = Arc::new(if lang == Lang::Json {
         // The same colours as in the answers; and the grammar takes keys for text.
         lines.into_iter().map(highlight::json_line).collect()
+    } else if lang == Lang::Js {
+        let api = |word: &str| script_api::entries().any(|e| e.of.is_empty() && e.name == word);
+        let found = highlight::lines(file, lines.iter().copied())?;
+        lines
+            .iter()
+            .zip(found)
+            .map(|(line, spans)| highlight::js_names(line, spans, api))
+            .collect()
     } else {
         highlight::lines(file, lines)?
     });

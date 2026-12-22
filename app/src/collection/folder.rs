@@ -5,7 +5,8 @@ use eframe::egui::{self, Key, Modifiers, RichText, TextEdit, Ui};
 use thunderapi_collection::tree::{Collection, NodeKind};
 use thunderapi_collection::{CollectionInfo, Defaults, Folder};
 
-use super::fields::{self, Lang, Names};
+use super::fields::{self, Names};
+use super::script;
 use crate::i18n::{self, tr};
 use crate::theme::{self, palette};
 use crate::widgets::controls;
@@ -258,17 +259,21 @@ impl FolderPage {
                         } else {
                             &mut defaults.scripts.before
                         };
-                        fields::code(ui, &format!("fs{key}{after}"), text, Lang::Js, 18, None);
+                        let cx = script::Cx {
+                            names,
+                            after: *after,
+                            answer: None,
+                        };
+                        script::editor(ui, &format!("fs{key}{after}"), text, 18, &cx);
                     }
                     Section::Tests => {
-                        fields::code(
-                            ui,
-                            &format!("ft{key}"),
-                            &mut defaults.scripts.tests,
-                            Lang::Js,
-                            18,
-                            None,
-                        );
+                        let cx = script::Cx {
+                            names,
+                            after: true,
+                            answer: None,
+                        };
+                        let text = &mut defaults.scripts.tests;
+                        script::editor(ui, &format!("ft{key}"), text, 18, &cx);
                     }
                     Section::Docs => {
                         ui.add(

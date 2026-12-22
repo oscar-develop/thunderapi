@@ -200,6 +200,45 @@ pub fn json_line(line: &str) -> Vec<(std::ops::Range<usize>, Tok)> {
     out
 }
 
+/// Colours for the names of a line of JavaScript the grammar leaves plain: `api` says which ones
+/// are of the scripts' API, and what goes after a dot is a property.
+pub fn js_names(line: &str, spans: LineSpans, api: impl Fn(&str) -> bool) -> LineSpans {
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let mut out = LineSpans::new();
+    let names = |range: Range<usize>, out: &mut LineSpans| {
+        let mut at = range.start;
+        while let Some(start) = line[at..range.end].find(word).map(|n| at + n) {
+            let end = line[start..range.end]
+                .find(|c| !word(c))
+                .map_or(range.end, |n| start + n);
+            let member = line[..start].ends_with('.') && !line[..start].ends_with("...");
+            if !member && api(&line[start..end]) {
+                out.push((start..end, Tok::Constant));
+            } else if member || line[end..].starts_with('(') {
+                out.push((start..end, Tok::Type));
+            }
+            at = end;
+        }
+    };
+    let mut at = 0;
+    for (range, tok) in spans {
+        if range.start > at {
+            names(at..range.start, &mut out);
+        }
+        at = range.end.max(at);
+        // For the grammar a call is a function up to its last bracket, arguments included.
+        if tok == Tok::Function {
+            names(range, &mut out);
+            continue;
+        }
+        let named = matches!(tok, Tok::Type | Tok::Constant);
+        let own = named && !line[..range.start].ends_with('.') && api(&line[range.clone()]);
+        out.push((range, if own { Tok::Constant } else { tok }));
+    }
+    names(at..line.len(), &mut out);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,6 +262,30 @@ mod tests {
         // Cut in the middle of a text.
         assert_eq!(json_line("\"ab\\").len(), 1);
         assert_eq!(json_line("\"ab\\ñ").len(), 1);
+    }
+
+    #[test]
+    fn javascript_shows_the_api_and_its_members() {
+        let line = "const t = res.body.items; // res.x";
+        let spans = lines("x.js", [line]).unwrap().remove(0);
+        let spans = js_names(line, spans, |w| w == "res");
+        let kind = |text: &str| {
+            let at = line.find(text).unwrap();
+            spans.iter().find(|(r, _)| r.contains(&at)).map(|(_, t)| *t)
+        };
+        assert_eq!(kind("const"), Some(Tok::Keyword));
+        assert_eq!(kind("res"), Some(Tok::Constant));
+        assert_eq!(kind("body"), Some(Tok::Type));
+        assert_eq!(kind("items"), Some(Tok::Type));
+        assert_eq!(kind("//"), Some(Tok::Comment));
+        let line = "test(x, () => { run(a) })";
+        let spans = lines("x.js", [line]).unwrap().remove(0);
+        let spans = js_names(line, spans, |w| w == "test");
+        let words: Vec<_> = spans.iter().map(|(r, t)| (&line[r.clone()], *t)).collect();
+        assert!(words.contains(&("test", Tok::Constant)), "{words:?}");
+        assert!(words.contains(&("run", Tok::Type)), "{words:?}");
+        assert!(!words.iter().any(|(w, _)| w.contains('a')), "{words:?}");
+        assert!(spans.windows(2).all(|w| w[0].0.end <= w[1].0.start));
     }
 
     #[test]

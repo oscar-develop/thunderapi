@@ -199,6 +199,8 @@ const TOPICS: &[Topic] = &[
         Text::new(
             "Las aserciones comprueban la respuesta sin escribir código: `res.status` es igual a `200`, `res.body.items` tiene longitud `3`.\n\
              Los scripts son JavaScript con las funciones de Bruno. Se ejecutan antes de enviar o después de recibir:\n\
+             - El editor sugiere mientras escribes: las funciones, tus variables y los campos de la última respuesta. Ctrl+Espacio las pide, Tab o Intro eligen.\n\
+             - `Qué puedo usar` abre la lista de todo lo que hay, con su explicación y un buscador; un clic lo escribe. `Ejemplos` trae scripts hechos.\n\
              - `bru.setVar(\"token\", res.body.token)` guarda un valor para las siguientes peticiones.\n\
              - `bru.setEnvVar(\"id\", 7)` cambia una variable del entorno.\n\
              - `test(\"va bien\", () => expect(res.status).to.equal(200))` es un test.\n\
@@ -206,6 +208,8 @@ const TOPICS: &[Topic] = &[
              - El resultado y lo que escribe `console.log` salen en la pestaña Tests de la respuesta.",
             "Les assercions comproven la resposta sense escriure codi: `res.status` és igual a `200`, `res.body.items` té longitud `3`.\n\
              Els scripts són JavaScript amb les funcions de Bruno. S'executen abans d'enviar o després de rebre:\n\
+             - L'editor suggereix mentre escrius: les funcions, les teves variables i els camps de l'última resposta. Ctrl+Espai els demana, Tab o Retorn trien.\n\
+             - `Què puc fer servir` obre la llista de tot el que hi ha, amb la seva explicació i un cercador; un clic ho escriu. `Exemples` porta scripts fets.\n\
              - `bru.setVar(\"token\", res.body.token)` desa un valor per a les peticions següents.\n\
              - `bru.setEnvVar(\"id\", 7)` canvia una variable de l'entorn.\n\
              - `test(\"va bé\", () => expect(res.status).to.equal(200))` és un test.\n\
@@ -213,6 +217,8 @@ const TOPICS: &[Topic] = &[
              - El resultat i el que escriu `console.log` surten a la pestanya Tests de la resposta.",
             "Assertions check the response without writing code: `res.status` equals `200`, `res.body.items` has length `3`.\n\
              Scripts are JavaScript with Bruno's functions. They run before sending or after receiving:\n\
+             - The editor suggests while you write: the functions, your variables and the fields of the last answer. Ctrl+Space asks for them, Tab or Enter choose.\n\
+             - `What can I use` opens the list of everything there is, explained and with a search; a click writes it. `Examples` has scripts ready to use.\n\
              - `bru.setVar(\"token\", res.body.token)` keeps a value for the next requests.\n\
              - `bru.setEnvVar(\"id\", 7)` changes a variable of the environment.\n\
              - `test(\"works\", () => expect(res.status).to.equal(200))` is a test.\n\

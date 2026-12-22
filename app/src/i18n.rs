@@ -122,6 +122,7 @@ texts! {
     HISTORY_SAVED = "Recordar el historial al cerrar (sin cabeceras, cuerpos ni parámetros)", "Recorda l'historial en tancar (sense capçaleres, cossos ni paràmetres)", "Remember the history when closing (without headers, bodies or parameters)";
     KEEP_ALIVE = "Mantener viva", "Mantén viva", "Keep alive";
     KEEP_ALIVE_HELP = "Cada cuánto se manda un ping; 0 = nunca", "Cada quant s'envia un ping; 0 = mai", "How often a ping is sent; 0 = never";
+    LINE = "Línea", "Línia", "Line";
     LINE_MANY = "líneas", "línies", "lines";
     LINE_ONE = "línea", "línia", "line";
     LOAD_DATA = "Cargar archivo…", "Carrega un fitxer…", "Load a file…";
@@ -143,6 +144,12 @@ texts! {
     SAVED_IN = "Guardado en", "Desat a", "Saved to";
     SAVE_BODY = "Guardar…", "Desa…", "Save…";
     SAVE_BODY_HELP = "Guarda el cuerpo de la respuesta en un archivo", "Desa el cos de la resposta en un fitxer", "Save the body of the response to a file";
+    SCRIPT_CUT = "el script se acaba antes de cerrar algo: falta un paréntesis, una llave o una comilla", "l'script s'acaba abans de tancar alguna cosa: falta un parèntesi, una clau o una cometa", "the script ends before something is closed: a bracket or a quote is missing";
+    SCRIPT_EXAMPLES = "Ejemplos", "Exemples", "Examples";
+    SCRIPT_KEYS = "Ctrl+Espacio: sugerencias", "Ctrl+Espai: suggeriments", "Ctrl+Space: suggestions";
+    SCRIPT_REFERENCE = "Qué puedo usar", "Què puc fer servir", "What can I use";
+    SCRIPT_REFERENCE_HELP = "Haz clic para escribirlo en el script.", "Fes clic per escriure-ho a l'script.", "Click one to write it in the script.";
+    SCRIPT_SEARCH = "Buscar: cookie, cabecera, token…", "Cerca: cookie, capçalera, token…", "Search: cookie, header, token…";
     SEARCH = "Buscar", "Cerca", "Search";
     SEARCH_RESPONSE = "Buscar en la respuesta (Ctrl+F)", "Cerca a la resposta (Ctrl+F)", "Search the response (Ctrl+F)";
     SEND_MESSAGE = "Enviar mensaje", "Envia el missatge", "Send message";
