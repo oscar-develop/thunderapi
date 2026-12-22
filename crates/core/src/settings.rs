@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::text::Lang;
@@ -74,6 +76,8 @@ pub struct Settings {
     pub collections_dir: String,
     /// Command that opens a file in an editor (`code`, `notepad++`…); empty, the system's default.
     pub editor: String,
+    /// Collapsed folders of the collection list.
+    pub folded: BTreeSet<String>,
 }
 
 impl Default for Settings {
@@ -106,6 +110,7 @@ impl Default for Settings {
             script_network: true,
             collections_dir: String::new(),
             editor: String::new(),
+            folded: BTreeSet::new(),
         }
     }
 }

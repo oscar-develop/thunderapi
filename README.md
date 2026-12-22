@@ -59,7 +59,8 @@
 folders and requests in their order, a filter, and a menu for each item: new request or folder, new from cURL, run,
 compare, clone, rename, move up and down, move to another folder, copy as cURL, show in Explorer, open in your editor,
 delete. Changes made outside ThunderAPI (a `git pull`, your editor) show up on their own. Open collections are tabs and
-come back, with their open requests, when you start ThunderAPI again.
+come back, with their open requests, when you start ThunderAPI again. The list of collections has a filter and folders
+that collapse, and you can choose several at once to open them, move them to a folder or take them out of the list.
 
 **Requests.** HTTP and GraphQL with every part Bruno has: query and path parameters kept in step with the URL, headers,
 bodies (JSON, XML, text, SPARQL, form URL-encoded, multipart with files, a file as the body, GraphQL query and

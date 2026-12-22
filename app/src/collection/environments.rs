@@ -11,6 +11,8 @@ use super::fields::{self, Names};
 use crate::i18n::{self, tr};
 use crate::send;
 use crate::theme::{self, dialog, palette};
+use crate::widgets::controls;
+use crate::widgets::icons;
 
 pub enum Result {
     Open,
@@ -73,7 +75,7 @@ impl EnvEditor {
         let mut result = Result::Open;
         let modal = dialog(ctx, "environments").show(ctx, |ui| {
             ui.set_width(860.0);
-            ui.set_min_height(460.0);
+            ui.set_min_height(460.0_f32.min(theme::dialog_height(ctx, 80.0)));
             let p = palette(ui);
             ui.horizontal(|ui| {
                 ui.heading(tr(i18n::ENVIRONMENTS));
@@ -90,7 +92,9 @@ impl EnvEditor {
                     let dirty = self.dirty();
                     for env in &self.envs {
                         let selected = self.editing.as_ref().is_some_and(|(n, _)| *n == env.name);
-                        if ui.selectable_label(selected, &env.name).clicked() && !selected {
+                        if controls::nav_item(ui, &icons::GLOBE, &env.name, selected).clicked()
+                            && !selected
+                        {
                             if dirty {
                                 // Changes not saved are kept until saved or discarded.
                                 continue;
@@ -100,10 +104,8 @@ impl EnvEditor {
                         }
                     }
                     ui.add_space(8.0);
-                    if ui
-                        .button(format!("+ {}", tr(i18n::NEW_ENVIRONMENT)))
-                        .clicked()
-                    {
+                    let new = tr(i18n::NEW_ENVIRONMENT);
+                    if controls::icon_text_button(ui, &icons::PLUS, new, false).clicked() {
                         self.editing = Some((
                             String::new(),
                             Environment {
@@ -143,37 +145,26 @@ impl EnvEditor {
                         ui.label(tr(i18n::NAME));
                         ui.add(TextEdit::singleline(&mut draft.name).desired_width(240.0));
                         ui.label(tr(i18n::EXTENDS));
-                        let shown = if draft.extends.is_empty() {
-                            "—".to_owned()
-                        } else {
-                            draft.extends.clone()
-                        };
-                        egui::ComboBox::from_id_salt("extends")
-                            .selected_text(shown)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut draft.extends, String::new(), "—");
-                                for e in self.envs.iter().filter(|e| e.name != *old_name) {
-                                    ui.selectable_value(
-                                        &mut draft.extends,
-                                        e.name.clone(),
-                                        &e.name,
-                                    );
-                                }
-                            });
+                        let mut parents = vec![(String::new(), "—")];
+                        parents.extend(
+                            self.envs
+                                .iter()
+                                .filter(|e| e.name != *old_name)
+                                .map(|e| (e.name.clone(), e.name.as_str())),
+                        );
+                        controls::select(ui, "extends", Some(200.0), &mut draft.extends, &parents);
                     });
                     ui.add_space(8.0);
-                    egui::ScrollArea::vertical()
-                        .max_height(340.0)
-                        .show(ui, |ui| {
-                            let env_name = draft.name.clone();
-                            fields::variables(
-                                ui,
-                                "env-vars",
-                                &mut draft.variables,
-                                &Names::default(),
-                                Some((&env_name, secrets)),
-                            );
-                        });
+                    theme::dialog_scroll(ctx, 260.0).show(ui, |ui| {
+                        let env_name = draft.name.clone();
+                        fields::variables(
+                            ui,
+                            "env-vars",
+                            &mut draft.variables,
+                            &Names::default(),
+                            Some((&env_name, secrets)),
+                        );
+                    });
                     ui.label(RichText::new(tr(i18n::SECRETS_HELP)).small().color(p.muted));
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
@@ -239,6 +230,13 @@ impl EnvEditor {
         }
         result
     }
+}
+
+/// The environments to choose from, with "none" first.
+pub fn environment_choices<'a>(names: impl Iterator<Item = &'a String>) -> Vec<(String, &'a str)> {
+    let mut out = vec![(String::new(), tr(i18n::NO_ENVIRONMENT))];
+    out.extend(names.map(|n| (n.clone(), n.as_str())));
+    out
 }
 
 fn unique(envs: &[Environment], base: &str) -> String {

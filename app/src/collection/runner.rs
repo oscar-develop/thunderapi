@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use super::response::{ResponseView, status_color, time_text};
 use crate::i18n::{self, tr};
 use crate::theme::{self, palette};
+use crate::widgets::controls;
 
 pub struct Row {
     pub iteration: u32,
@@ -143,8 +144,7 @@ impl RunnerPage {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(format!("{} · {}", tr(i18n::RUNNER), self.title))
-                    .size(16.0)
-                    .strong(),
+                    .font(theme::semibold(16.0)),
             );
             if let Some(only) = &self.only {
                 ui.label(RichText::new(super::node_name(c, only)).color(p.muted));
@@ -196,7 +196,7 @@ impl RunnerPage {
                         );
                         ui.end_row();
                         ui.label("");
-                        ui.checkbox(&mut self.bail, tr(i18n::BAIL));
+                        controls::check(ui, &mut self.bail, tr(i18n::BAIL));
                         ui.end_row();
                         ui.label(tr(i18n::DATA));
                         ui.vertical(|ui| {
@@ -268,7 +268,7 @@ impl RunnerPage {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.checkbox(&mut self.failed_only, tr(i18n::FAILED_ONLY));
+                controls::check(ui, &mut self.failed_only, tr(i18n::FAILED_ONLY));
             });
         });
         ui.separator();

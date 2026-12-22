@@ -1,7 +1,7 @@
 //! The left side of a collection: its tree of folders and requests (with their menus), or the
 //! history of the requests sent.
 
-use eframe::egui::{self, Align, Layout, RichText, Sense, TextEdit, Ui, vec2};
+use eframe::egui::{self, Align, Layout, RichText, Sense, Ui, vec2};
 use thunderapi_collection::tree::{Collection, Node, NodeKind};
 use thunderapi_collection::{Request, RequestKind};
 
@@ -10,7 +10,8 @@ use super::request::{method_color, method_short};
 use super::response::status_color;
 use super::{CollectionTab, Page, TabCx};
 use crate::i18n::{self, tr};
-use crate::theme::palette;
+use crate::theme::{self, palette};
+use crate::widgets::controls;
 use crate::widgets::icons::{self, icon_button};
 use crate::worker::Cmd;
 
@@ -36,7 +37,7 @@ pub fn ui(tab: &mut CollectionTab, ui: &mut Ui, cx: &TabCx<'_>) {
     };
     let mut actions = Vec::new();
     ui.horizontal(|ui| {
-        ui.label(RichText::new(c.name()).strong());
+        ui.label(RichText::new(c.name()).font(theme::semibold(13.5)));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if icon_button(ui, &icons::SLIDERS, tr(i18n::COLLECTION_SETTINGS)).clicked() {
                 actions.push(Action::FolderSettings(String::new()));
@@ -47,29 +48,29 @@ pub fn ui(tab: &mut CollectionTab, ui: &mut Ui, cx: &TabCx<'_>) {
         });
     });
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut tab.show_history, false, tr(i18n::REQUESTS));
-        let label = format!("{} {}", tr(i18n::HISTORY), i18n::number(tab.history.len()));
-        ui.selectable_value(&mut tab.show_history, true, label);
-    });
+    let label = format!("{} {}", tr(i18n::HISTORY), i18n::number(tab.history.len()));
+    controls::segmented(
+        ui,
+        "side",
+        &mut tab.show_history,
+        &[(false, tr(i18n::REQUESTS)), (true, &label)],
+    );
     ui.add_space(4.0);
     if tab.show_history {
         history(tab, ui, &mut actions);
     } else {
-        ui.add(
-            TextEdit::singleline(&mut tab.filter)
-                .hint_text(tr(i18n::FILTER_REQUESTS))
-                .desired_width(f32::INFINITY),
-        );
+        let width = ui.available_width();
+        controls::search_field(ui, &mut tab.filter, tr(i18n::FILTER_REQUESTS), width);
         ui.add_space(4.0);
         egui::ScrollArea::vertical()
             .id_salt("tree")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
                 let filter = tab.filter.trim().to_lowercase();
                 let root =
                     ui.interact(ui.max_rect(), ui.scope_id().with("tree-bg"), Sense::click());
-                root.context_menu(|ui| folder_menu(ui, "", &mut actions));
+                controls::context_menu(&root, |ui| folder_menu(ui, "", &mut actions));
                 for node in &c.items {
                     node_ui(tab, ui, node, 0, &filter, &mut actions);
                 }
@@ -133,7 +134,7 @@ fn node_ui(
             _ => false,
         });
     let selected = open_here || tab.selected.as_deref() == Some(node.id.as_str());
-    let height = 24.0;
+    let height = 26.0;
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     // Painted by hand: the row says what it is for screen readers (and the tests).
@@ -141,9 +142,11 @@ fn node_ui(
         egui::WidgetInfo::selected(egui::Role::TreeItem, true, selected, &node.name)
     });
     if selected {
-        ui.painter().rect_filled(rect, 5.0, p.selection);
+        ui.painter().rect_filled(rect, 6.0, p.selection);
+        let bar = egui::Rect::from_min_size(rect.min + vec2(0.0, 6.0), vec2(3.0, height - 12.0));
+        ui.painter().rect_filled(bar, 1.5, p.accent);
     } else if response.hovered() {
-        ui.painter().rect_filled(rect, 5.0, p.hover);
+        ui.painter().rect_filled(rect, 6.0, p.hover);
     }
     let mut x = rect.min.x + indent;
     let mid = rect.center().y;
@@ -179,7 +182,7 @@ fn node_ui(
             if response.clicked() {
                 actions.push(Action::Toggle(node.id.clone()));
             }
-            response.context_menu(|ui| {
+            controls::context_menu(&response, |ui| {
                 folder_menu(ui, &node.id, actions);
                 ui.separator();
                 common_menu(ui, node, actions);
@@ -228,7 +231,7 @@ fn node_ui(
             if response.clicked() || response.double_clicked() {
                 actions.push(Action::Open(node.id.clone()));
             }
-            response.context_menu(|ui| {
+            controls::context_menu(&response, |ui| {
                 if ui.button(tr(i18n::OPEN)).clicked() {
                     actions.push(Action::Open(node.id.clone()));
                 }
@@ -268,9 +271,8 @@ fn node_ui(
                 crate::theme::body(),
                 p.muted,
             );
-            response
-                .on_hover_text(tr(i18n::NOT_SUPPORTED_YET))
-                .context_menu(|ui| common_menu(ui, node, actions));
+            let response = response.on_hover_text(tr(i18n::NOT_SUPPORTED_YET));
+            controls::context_menu(&response, |ui| common_menu(ui, node, actions));
         }
     }
 }
@@ -348,7 +350,7 @@ fn history(tab: &mut CollectionTab, ui: &mut Ui, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(tr(i18n::HISTORY_HELP)).small().color(p.muted));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.small_button(tr(i18n::CLEAR)).clicked() {
+            if ui.add(controls::small_button(tr(i18n::CLEAR))).clicked() {
                 tab.history.clear();
             }
         });

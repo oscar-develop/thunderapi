@@ -17,6 +17,11 @@ use crate::i18n::{self, tr};
 use crate::shell::AppCx;
 use crate::theme::{self, Palette, palette, primary_button};
 use crate::update::{self, Checked, Install, Progress, Release};
+use crate::widgets::controls;
+use crate::widgets::icons;
+
+/// Width of the list of sections.
+const NAV: f32 = 190.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {
@@ -164,36 +169,48 @@ impl Preferences {
     ) {
         ScrollArea::vertical()
             .id_salt("settings-page")
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 Frame::new()
-                    .inner_margin(Margin::symmetric(36, 26))
+                    .inner_margin(Margin::symmetric(32, 26))
                     .show(ui, |ui| {
-                        ui.set_width(ui.available_width().min(760.0));
-                        ui.label(RichText::new(tr(i18n::SETTINGS)).size(22.0).strong());
-                        ui.add_space(12.0);
-                        ui.horizontal(|ui| {
-                            for (section, name) in [
-                                (Section::General, i18n::GENERAL),
-                                (Section::Network, i18n::NETWORK),
-                                (Section::Scripts, i18n::SCRIPTS_PRIVACY),
-                                (Section::Appearance, i18n::APPEARANCE),
-                                (Section::About, i18n::ABOUT),
-                            ] {
-                                ui.selectable_value(&mut self.section, section, tr(name));
-                            }
-                        });
-                        ui.add_space(8.0);
-                        ui.separator();
+                        ui.label(RichText::new(tr(i18n::SETTINGS)).font(theme::semibold(24.0)));
                         ui.add_space(16.0);
-                        match self.section {
-                            Section::General => general(ui, settings),
-                            Section::Network => network(ui, settings),
-                            Section::Scripts => scripts(ui, settings),
-                            Section::Appearance => appearance(ui, settings),
-                            Section::About => self.about(ui, logo, cx, close_app),
-                        }
+                        ui.horizontal_top(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(NAV);
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                self.navigation(ui);
+                            });
+                            ui.add_space(22.0);
+                            ui.vertical(|ui| {
+                                ui.set_width(ui.available_width().min(720.0));
+                                match self.section {
+                                    Section::General => general(ui, settings),
+                                    Section::Network => network(ui, settings),
+                                    Section::Scripts => scripts(ui, settings),
+                                    Section::Appearance => appearance(ui, settings),
+                                    Section::About => self.about(ui, logo, cx, close_app),
+                                }
+                            });
+                        });
                     });
             });
+    }
+
+    /// The sections, down the left side.
+    fn navigation(&mut self, ui: &mut Ui) {
+        for (section, icon, name) in [
+            (Section::General, &icons::SLIDERS, i18n::GENERAL),
+            (Section::Network, &icons::GLOBE, i18n::NETWORK),
+            (Section::Scripts, &icons::LOCK, i18n::SCRIPTS_PRIVACY),
+            (Section::Appearance, &icons::SUN, i18n::APPEARANCE),
+            (Section::About, &icons::INFO, i18n::ABOUT),
+        ] {
+            if controls::nav_item(ui, icon, tr(name), self.section == section).clicked() {
+                self.section = section;
+            }
+        }
     }
 
     fn about(
@@ -211,7 +228,7 @@ impl Preferences {
             }
             ui.vertical(|ui| {
                 ui.add_space(4.0);
-                ui.label(RichText::new("ThunderAPI").size(22.0).strong());
+                ui.label(RichText::new("ThunderAPI").font(theme::semibold(22.0)));
                 ui.label(
                     RichText::new(format!("{} {}", tr(i18n::VERSION), update::current()))
                         .color(p.muted),
@@ -220,15 +237,7 @@ impl Preferences {
             });
         });
         ui.add_space(18.0);
-        Frame::new()
-            .fill(p.panel)
-            .stroke(Stroke::new(1.0, p.line))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::same(14))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                self.updates_ui(ui, cx, close_app);
-            });
+        controls::card(ui, |ui| self.updates_ui(ui, cx, close_app));
         ui.add_space(18.0);
         for (text, url) in [
             (tr(i18n::OPEN_GITHUB), update::REPO_URL.to_owned()),
@@ -256,7 +265,7 @@ impl Preferences {
         let p = palette(ui);
         let mut check = false;
         let mut install = None;
-        ui.label(RichText::new(tr(i18n::UPDATES)).strong());
+        ui.label(RichText::new(tr(i18n::UPDATES)).font(theme::semibold(13.5)));
         ui.add_space(6.0);
         match &self.updates {
             Updates::Idle => {
@@ -323,7 +332,10 @@ impl Preferences {
     }
 
     fn available_ui(&self, ui: &mut Ui, release: &Release, install: &mut Option<Release>) {
-        ui.label(RichText::new(format!("{} {}", tr(i18n::NEW_VERSION), release.version)).strong());
+        ui.label(
+            RichText::new(format!("{} {}", tr(i18n::NEW_VERSION), release.version))
+                .font(theme::semibold(13.5)),
+        );
         ui.label(format!(
             "{} {}",
             tr(i18n::UPDATE_YOU_HAVE),
@@ -360,14 +372,15 @@ impl Preferences {
 fn general(ui: &mut Ui, s: &mut Settings) {
     let p = palette(ui);
     field(ui, tr(i18n::LANGUAGE), |ui| {
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut s.lang, Lang::Es, "Castellano");
-            ui.selectable_value(&mut s.lang, Lang::Ca, "Català");
-            ui.selectable_value(&mut s.lang, Lang::En, "English");
-        });
+        let languages = [
+            (Lang::Es, "Castellano"),
+            (Lang::Ca, "Català"),
+            (Lang::En, "English"),
+        ];
+        controls::segmented(ui, "language", &mut s.lang, &languages);
     });
     field(ui, tr(i18n::UPDATES), |ui| {
-        ui.checkbox(&mut s.check_updates, tr(i18n::CHECK_UPDATES));
+        controls::toggle(ui, &mut s.check_updates, tr(i18n::CHECK_UPDATES));
     });
     field(ui, tr(i18n::COLLECTIONS_FOLDER), |ui| {
         ui.add(
@@ -388,7 +401,7 @@ fn general(ui: &mut Ui, s: &mut Settings) {
         );
     });
     field(ui, tr(i18n::UNSAVED_CHANGES), |ui| {
-        ui.checkbox(&mut s.confirm_unsaved, tr(i18n::CONFIRM_UNSAVED));
+        controls::toggle(ui, &mut s.confirm_unsaved, tr(i18n::CONFIRM_UNSAVED));
     });
     ui.label(
         RichText::new(tr(i18n::SETTINGS_SAVED_HELP))
@@ -415,7 +428,7 @@ fn network(ui: &mut Ui, s: &mut Settings) {
     });
     field(ui, tr(i18n::REDIRECTS), |ui| {
         ui.horizontal(|ui| {
-            ui.checkbox(&mut s.follow_redirects, tr(i18n::FOLLOW_REDIRECTS));
+            controls::toggle(ui, &mut s.follow_redirects, tr(i18n::FOLLOW_REDIRECTS));
             ui.add(
                 egui::DragValue::new(&mut s.max_redirects)
                     .range(0..=100)
@@ -424,7 +437,7 @@ fn network(ui: &mut Ui, s: &mut Settings) {
         });
     });
     field(ui, tr(i18n::CERTIFICATES), |ui| {
-        ui.checkbox(&mut s.verify_tls, tr(i18n::VERIFY_TLS));
+        controls::toggle(ui, &mut s.verify_tls, tr(i18n::VERIFY_TLS));
         if !s.verify_tls {
             ui.label(RichText::new(tr(i18n::TLS_OFF_HELP)).small().color(p.error));
         }
@@ -446,7 +459,7 @@ fn network(ui: &mut Ui, s: &mut Settings) {
                 .filter(|l| !l.is_empty())
                 .collect();
         }
-        ui.checkbox(&mut s.keep_default_ca, tr(i18n::KEEP_DEFAULT_CA));
+        controls::toggle(ui, &mut s.keep_default_ca, tr(i18n::KEEP_DEFAULT_CA));
     });
     field(ui, tr(i18n::PROXY), |ui| {
         ui.add(
@@ -454,10 +467,10 @@ fn network(ui: &mut Ui, s: &mut Settings) {
                 .hint_text("http://proxy.local:8080")
                 .desired_width(420.0),
         );
-        ui.checkbox(&mut s.system_proxy, tr(i18n::SYSTEM_PROXY));
+        controls::toggle(ui, &mut s.system_proxy, tr(i18n::SYSTEM_PROXY));
     });
     field(ui, tr(i18n::COOKIES), |ui| {
-        ui.checkbox(&mut s.store_cookies, tr(i18n::STORE_COOKIES));
+        controls::toggle(ui, &mut s.store_cookies, tr(i18n::STORE_COOKIES));
     });
     field(ui, tr(i18n::LIMITS), |ui| {
         egui::Grid::new("limits")
@@ -493,7 +506,7 @@ fn scripts(ui: &mut Ui, s: &mut Settings) {
                     .suffix(" ms"),
             );
         });
-        ui.checkbox(&mut s.script_network, tr(i18n::SCRIPT_NETWORK));
+        controls::toggle(ui, &mut s.script_network, tr(i18n::SCRIPT_NETWORK));
         ui.label(
             RichText::new(tr(i18n::SCRIPT_SANDBOX_HELP))
                 .small()
@@ -505,7 +518,7 @@ fn scripts(ui: &mut Ui, s: &mut Settings) {
             ui.label(tr(i18n::HISTORY_LIMIT));
             ui.add(egui::DragValue::new(&mut s.history_limit).range(0..=100_000));
         });
-        ui.checkbox(&mut s.history_bodies, tr(i18n::HISTORY_BODIES));
+        controls::toggle(ui, &mut s.history_bodies, tr(i18n::HISTORY_BODIES));
     });
     field(ui, tr(i18n::CAPTURES), |ui| {
         ui.horizontal(|ui| {
@@ -553,19 +566,13 @@ fn appearance(ui: &mut Ui, s: &mut Settings) {
         });
     });
     field(ui, tr(i18n::RESPONSE_LAYOUT), |ui| {
-        ui.horizontal(|ui| {
-            ui.selectable_value(
-                &mut s.response_layout,
-                ResponseLayout::Right,
-                tr(i18n::LAYOUT_RIGHT),
-            );
-            ui.selectable_value(
-                &mut s.response_layout,
-                ResponseLayout::Below,
-                tr(i18n::LAYOUT_BELOW),
-            );
-        });
-        ui.checkbox(&mut s.wrap_lines, tr(i18n::WRAP_LINES));
+        let layouts = [
+            (ResponseLayout::Right, tr(i18n::LAYOUT_RIGHT)),
+            (ResponseLayout::Below, tr(i18n::LAYOUT_BELOW)),
+        ];
+        controls::segmented(ui, "layout", &mut s.response_layout, &layouts);
+        ui.add_space(4.0);
+        controls::toggle(ui, &mut s.wrap_lines, tr(i18n::WRAP_LINES));
     });
     field(ui, tr(i18n::ZOOM), |ui| {
         // Applied on release: changing the scale while dragging moves the control itself
@@ -581,12 +588,14 @@ fn appearance(ui: &mut Ui, s: &mut Settings) {
     });
 }
 
-/// A label with its control below.
+/// A card with a setting: its name and its controls below.
 fn field(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
-    ui.label(RichText::new(label).color(palette(ui).muted));
-    ui.add_space(6.0);
-    add(ui);
-    ui.add_space(20.0);
+    controls::card(ui, |ui| {
+        ui.label(RichText::new(label).font(theme::semibold(13.5)));
+        ui.add_space(4.0);
+        add(ui);
+    });
+    ui.add_space(4.0);
 }
 
 /// A theme as a small picture of the window, with its name below.

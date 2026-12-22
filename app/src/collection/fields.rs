@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Color32, ComboBox, FontId, Galley, Response, RichText, TextBuffer, TextEdit, TextFormat,
-    Ui, text::LayoutJob,
+    self, Color32, FontId, Galley, Response, RichText, TextBuffer, TextEdit, TextFormat, Ui,
+    text::LayoutJob,
 };
 use thunderapi_collection::{
     Assertion, Auth, FieldKind, KeyValue, MultipartField, OPERATORS, Param, ParamKind, ResponseVar,
@@ -16,6 +16,8 @@ use thunderapi_collection::{
 use crate::highlight::{self, Tok};
 use crate::i18n::{self, tr};
 use crate::theme::{self, Palette, palette};
+use crate::widgets::choice::Choice;
+use crate::widgets::controls;
 use crate::widgets::icons::{self, icon_button};
 
 /// The variables that exist where the text is used, to paint `{{name}}` green or red.
@@ -60,13 +62,15 @@ fn var_job(text: &str, names: &Names, p: &Palette, font: FontId, wrap: f32) -> L
 pub fn var_line(ui: &mut Ui, text: &mut String, names: &Names, hint: &str, width: f32) -> Response {
     let p = palette(ui);
     let font = theme::mono();
-    let mut layouter = |ui: &Ui, buf: &dyn TextBuffer, wrap: f32| -> Arc<Galley> {
-        let job = var_job(buf.as_str(), names, p, font.clone(), wrap);
+    // One line, however narrow the field is: it scrolls sideways.
+    let mut layouter = |ui: &Ui, buf: &dyn TextBuffer, _wrap: f32| -> Arc<Galley> {
+        let job = var_job(buf.as_str(), names, p, font.clone(), f32::INFINITY);
         ui.fonts_mut(|f| f.layout_job(job))
     };
     ui.add(
         TextEdit::singleline(text)
             .font(theme::mono())
+            .align(eframe::egui::Align2::LEFT_CENTER)
             .hint_text(hint)
             .desired_width(width)
             .layouter(&mut layouter),
@@ -284,7 +288,7 @@ fn delete_button(ui: &mut Ui) -> bool {
 
 fn add_button(ui: &mut Ui, label: &str) -> bool {
     ui.add_space(4.0);
-    ui.button(format!("+ {label}")).clicked()
+    controls::icon_text_button(ui, &icons::PLUS, label, false).clicked()
 }
 
 /// Headers, form fields and other name/value lists.
@@ -302,7 +306,7 @@ pub fn key_values(
     for (i, row) in rows.iter_mut().enumerate() {
         ui.push_id((salt, i), |ui| {
             ui.horizontal(|ui| {
-                changed |= ui.checkbox(&mut row.enabled, "").changed();
+                changed |= controls::check(ui, &mut row.enabled, "").changed();
                 changed |= var_line(ui, &mut row.name, names, tr(i18n::NAME), width * 0.35 - 6.0)
                     .changed();
                 changed |= var_line(
@@ -340,7 +344,7 @@ pub fn params(ui: &mut Ui, salt: &str, rows: &mut Vec<Param>, names: &Names) -> 
             ParamKind::Query => tr(i18n::QUERY_PARAMS),
             ParamKind::Path => tr(i18n::PATH_PARAMS),
         };
-        ui.label(RichText::new(title).strong());
+        ui.label(RichText::new(title).font(theme::semibold(13.5)));
         if kind == ParamKind::Path && !rows.iter().any(|r| r.kind == ParamKind::Path) {
             ui.label(
                 RichText::new(tr(i18n::PATH_PARAMS_HELP))
@@ -355,7 +359,7 @@ pub fn params(ui: &mut Ui, salt: &str, rows: &mut Vec<Param>, names: &Names) -> 
             ui.push_id((salt, i), |ui| {
                 ui.horizontal(|ui| {
                     if kind == ParamKind::Query {
-                        changed |= ui.checkbox(&mut row.enabled, "").changed();
+                        changed |= controls::check(ui, &mut row.enabled, "").changed();
                     } else {
                         ui.add_space(22.0);
                     }
@@ -415,11 +419,12 @@ pub fn variables(
     for (i, row) in rows.iter_mut().enumerate() {
         ui.push_id((salt, i), |ui| {
             ui.horizontal(|ui| {
-                changed |= ui.checkbox(&mut row.enabled, "").changed();
+                changed |= controls::check(ui, &mut row.enabled, "").changed();
                 changed |= ui
                     .add(
                         TextEdit::singleline(&mut row.name)
                             .font(theme::mono())
+                            .align(eframe::egui::Align2::LEFT_CENTER)
                             .hint_text(tr(i18n::NAME))
                             .desired_width(width * 0.35 - 6.0),
                     )
@@ -433,6 +438,7 @@ pub fn variables(
                                 TextEdit::singleline(value)
                                     .password(true)
                                     .font(theme::mono())
+                                    .align(eframe::egui::Align2::LEFT_CENTER)
                                     .hint_text(tr(i18n::SECRET_HINT))
                                     .desired_width(width * value_width - 6.0),
                             )
@@ -451,8 +457,7 @@ pub fn variables(
                 }
                 if let Some((env, map)) = &mut secrets {
                     let was = row.secret;
-                    if ui
-                        .checkbox(&mut row.secret, "")
+                    if controls::check(ui, &mut row.secret, "")
                         .on_hover_text(tr(i18n::SECRET_HELP))
                         .changed()
                     {
@@ -497,11 +502,12 @@ pub fn response_vars(ui: &mut Ui, salt: &str, rows: &mut Vec<ResponseVar>) -> bo
     for (i, row) in rows.iter_mut().enumerate() {
         ui.push_id((salt, i), |ui| {
             ui.horizontal(|ui| {
-                changed |= ui.checkbox(&mut row.enabled, "").changed();
+                changed |= controls::check(ui, &mut row.enabled, "").changed();
                 changed |= ui
                     .add(
                         TextEdit::singleline(&mut row.name)
                             .font(theme::mono())
+                            .align(eframe::egui::Align2::LEFT_CENTER)
                             .desired_width(width * 0.35 - 6.0),
                     )
                     .changed();
@@ -509,6 +515,7 @@ pub fn response_vars(ui: &mut Ui, salt: &str, rows: &mut Vec<ResponseVar>) -> bo
                     .add(
                         TextEdit::singleline(&mut row.expression)
                             .font(theme::mono())
+                            .align(eframe::egui::Align2::LEFT_CENTER)
                             .hint_text("res.body.token")
                             .desired_width(width * 0.65 - 6.0),
                     )
@@ -549,25 +556,26 @@ pub fn assertions(ui: &mut Ui, salt: &str, rows: &mut Vec<Assertion>, names: &Na
     for (i, row) in rows.iter_mut().enumerate() {
         ui.push_id((salt, i), |ui| {
             ui.horizontal(|ui| {
-                changed |= ui.checkbox(&mut row.enabled, "").changed();
+                changed |= controls::check(ui, &mut row.enabled, "").changed();
                 changed |= ui
                     .add(
                         TextEdit::singleline(&mut row.expression)
                             .font(theme::mono())
+                            .align(eframe::egui::Align2::LEFT_CENTER)
                             .hint_text("res.status")
                             .desired_width(width * 0.4 - 6.0),
                     )
                     .changed();
-                ComboBox::from_id_salt("op")
-                    .width(width * 0.2 - 14.0)
-                    .selected_text(row.operator.as_str())
-                    .show_ui(ui, |ui| {
-                        for op in OPERATORS {
-                            changed |= ui
-                                .selectable_value(&mut row.operator, (*op).to_owned(), *op)
-                                .changed();
-                        }
-                    });
+                let operators: Vec<(String, &str)> =
+                    OPERATORS.iter().map(|op| ((*op).to_owned(), *op)).collect();
+                changed |= controls::select(
+                    ui,
+                    "op",
+                    Some(width * 0.2 - 6.0),
+                    &mut row.operator,
+                    &operators,
+                )
+                .changed();
                 let unary = matches!(
                     row.operator.as_str(),
                     "isEmpty"
@@ -632,7 +640,7 @@ pub fn multipart(
     for (i, row) in rows.iter_mut().enumerate() {
         ui.push_id((salt, i), |ui| {
             ui.horizontal(|ui| {
-                changed |= ui.checkbox(&mut row.enabled, "").changed();
+                changed |= controls::check(ui, &mut row.enabled, "").changed();
                 changed |=
                     var_line(ui, &mut row.name, names, tr(i18n::NAME), width * 0.3 - 6.0).changed();
                 if row.kind == FieldKind::File {
@@ -643,7 +651,7 @@ pub fn multipart(
                     };
                     if ui
                         .add_sized(
-                            [width * 0.55 - 6.0, 20.0],
+                            [width * 0.55 - 6.0, theme::CONTROL],
                             egui::Button::new(shown).truncate(),
                         )
                         .on_hover_text(tr(i18n::PICK_FILE))
@@ -661,21 +669,13 @@ pub fn multipart(
                     )
                     .changed();
                 }
-                ComboBox::from_id_salt("kind")
-                    .width(width * 0.15 - 14.0)
-                    .selected_text(if row.kind == FieldKind::File {
-                        tr(i18n::FILE)
-                    } else {
-                        tr(i18n::TEXT)
-                    })
-                    .show_ui(ui, |ui| {
-                        changed |= ui
-                            .selectable_value(&mut row.kind, FieldKind::Text, tr(i18n::TEXT))
-                            .changed();
-                        changed |= ui
-                            .selectable_value(&mut row.kind, FieldKind::File, tr(i18n::FILE))
-                            .changed();
-                    });
+                let kinds = [
+                    (FieldKind::Text, tr(i18n::TEXT)),
+                    (FieldKind::File, tr(i18n::FILE)),
+                ];
+                changed |=
+                    controls::select(ui, "kind", Some(width * 0.15 - 6.0), &mut row.kind, &kinds)
+                        .changed();
                 if delete_button(ui) {
                     action = RowAction::Delete(i);
                 }
@@ -750,6 +750,7 @@ fn auth_field(
             TextEdit::singleline(&mut value)
                 .password(true)
                 .font(theme::mono())
+                .align(eframe::egui::Align2::LEFT_CENTER)
                 .desired_width(width),
         )
     } else {
@@ -773,21 +774,15 @@ fn auth_choice(
     let current = auth.field(path);
     let mut changed = false;
     ui.label(RichText::new(label).color(palette(ui).muted));
-    let shown = options
-        .iter()
-        .find(|(k, _)| *k == current)
-        .map_or(current.as_str(), |(_, l)| *l)
-        .to_owned();
-    ComboBox::from_id_salt(path)
-        .selected_text(shown)
-        .show_ui(ui, |ui| {
-            for (key, name) in options {
-                if ui.selectable_label(current == *key, *name).clicked() {
-                    auth.set_field(path, key);
-                    changed = true;
-                }
-            }
-        });
+    let names: Vec<&str> = options.iter().map(|(_, name)| *name).collect();
+    let at = options.iter().position(|(k, _)| *k == current);
+    // A value the form doesn't know is shown as it is.
+    let shown = at.map_or(current.as_str(), |i| names[i]);
+    let (_, picked) = Choice::new(path, shown).search(false).show(ui, &names, at);
+    if let Some((key, _)) = picked.and_then(|i| options.get(i)) {
+        auth.set_field(path, key);
+        changed = true;
+    }
     ui.end_row();
     changed
 }
@@ -795,7 +790,7 @@ fn auth_choice(
 fn auth_flag(ui: &mut Ui, auth: &mut Auth, path: &str, label: &str, default: bool) -> bool {
     let mut on = auth.flag(path).unwrap_or(default);
     ui.label("");
-    let changed = ui.checkbox(&mut on, label).changed();
+    let changed = controls::check(ui, &mut on, label).changed();
     if changed {
         auth.set_flag(path, Some(on));
     }
@@ -817,23 +812,20 @@ pub fn auth(
     let kind = auth.kind();
     ui.horizontal(|ui| {
         ui.label(tr(i18n::AUTH_MODE));
-        ComboBox::from_id_salt("auth-mode")
-            .selected_text(auth_label(&kind))
-            .show_ui(ui, |ui| {
-                for (mode, _) in AUTH_MODES {
-                    if *mode == "inherit" && !allow_inherit {
-                        continue;
-                    }
-                    if ui
-                        .selectable_label(kind == *mode, auth_label(mode))
-                        .clicked()
-                        && kind != *mode
-                    {
-                        *auth = Auth::new(mode);
-                        out.changed = true;
-                    }
-                }
-            });
+        let modes: Vec<&str> = AUTH_MODES
+            .iter()
+            .map(|(mode, _)| *mode)
+            .filter(|mode| allow_inherit || *mode != "inherit")
+            .collect();
+        let labels: Vec<String> = modes.iter().map(|mode| auth_label(mode)).collect();
+        let at = modes.iter().position(|mode| *mode == kind);
+        let (_, picked) = Choice::new("auth-mode", auth_label(&kind)).show(ui, &labels, at);
+        if let Some(mode) = picked.map(|i| modes[i])
+            && mode != kind
+        {
+            *auth = Auth::new(mode);
+            out.changed = true;
+        }
     });
     ui.add_space(10.0);
     let kind = auth.kind();
@@ -1033,7 +1025,7 @@ fn oauth2(
                 let mut pkce = auth.flag("pkce.disabled") != Some(true)
                     && !auth.field("pkce.method").is_empty();
                 ui.label("");
-                if ui.checkbox(&mut pkce, "PKCE").changed() {
+                if controls::check(ui, &mut pkce, "PKCE").changed() {
                     if pkce {
                         auth.set_field("pkce.method", "S256");
                         auth.set_flag("pkce.disabled", None);
@@ -1074,7 +1066,7 @@ fn oauth2(
     ui.add_space(12.0);
     ui.separator();
     ui.add_space(6.0);
-    ui.label(RichText::new(tr(i18n::TOKEN)).strong());
+    ui.label(RichText::new(tr(i18n::TOKEN)).font(theme::semibold(13.5)));
     match token {
         Some(t) => {
             ui.label(RichText::new(t).monospace().small());

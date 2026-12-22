@@ -16,9 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{
-    self, Align, CentralPanel, ComboBox, Frame, Layout, Margin, Panel, RichText, Ui,
-};
+use eframe::egui::{self, Align, CentralPanel, Frame, Layout, Margin, Panel, RichText, Ui};
 use serde_json::Value as Json;
 use thunderapi_collection::tree::Collection;
 use thunderapi_collection::{Auth, Environment, Request};
@@ -37,7 +35,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::i18n::{self, tr};
 use crate::send::{self, Session, Shared};
-use crate::theme::palette;
+use crate::theme::{self, palette};
+use crate::widgets::controls;
+use crate::widgets::icons;
 use crate::widgets::tabs::{Tab, TabEvent, tabs};
 use crate::worker::{Cmd, Evt, Worker};
 
@@ -1044,8 +1044,8 @@ impl CollectionTab {
                         Some(e) => {
                             ui.label(
                                 RichText::new(e.title.get(i18n::lang()))
-                                    .color(p.error)
-                                    .strong(),
+                                    .font(theme::semibold(13.5))
+                                    .color(p.error),
                             );
                             ui.label(RichText::new(&e.detail).color(p.muted));
                             if let Some(hint) = &e.hint {
@@ -1069,7 +1069,7 @@ impl CollectionTab {
             .frame(
                 Frame::new()
                     .fill(p.panel)
-                    .inner_margin(Margin::symmetric(6, 6)),
+                    .inner_margin(Margin::symmetric(8, 8)),
             )
             .show(ui, |ui| sidebar::ui(self, ui, cx));
         CentralPanel::no_frame().show(ui, |ui| {
@@ -1084,35 +1084,26 @@ impl CollectionTab {
             return;
         };
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.small_button(tr(i18n::ENVIRONMENTS)).clicked() {
+            ui.add_space(10.0);
+            if ui
+                .add(controls::small_button(tr(i18n::ENVIRONMENTS)))
+                .clicked()
+            {
                 self.environments = Some(environments::EnvEditor::new(
                     &c,
                     &self.environment,
                     &self.secrets,
                 ));
             }
-            let shown = if self.environment.is_empty() {
-                tr(i18n::NO_ENVIRONMENT).to_owned()
-            } else {
-                self.environment.clone()
-            };
-            ComboBox::from_id_salt("environment")
-                .selected_text(shown)
-                .width(180.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut self.environment,
-                        String::new(),
-                        tr(i18n::NO_ENVIRONMENT),
-                    );
-                    for file in &c.environments {
-                        ui.selectable_value(
-                            &mut self.environment,
-                            file.env.name.clone(),
-                            &file.env.name,
-                        );
-                    }
-                });
+            let names =
+                environments::environment_choices(c.environments.iter().map(|f| &f.env.name));
+            controls::select(
+                ui,
+                "environment",
+                Some(190.0),
+                &mut self.environment,
+                &names,
+            );
         });
     }
 
@@ -1149,14 +1140,20 @@ impl CollectionTab {
             })
             .collect();
         ui.horizontal(|ui| {
-            ui.set_min_height(36.0);
+            ui.set_height(40.0);
+            ui.painter().rect_filled(ui.max_rect(), 0.0, p.panel);
             let bar_width = ui.available_width() - 320.0;
-            ui.allocate_ui(egui::vec2(bar_width.max(100.0), 36.0), |ui| {
+            let size = egui::vec2(bar_width.max(100.0), 40.0);
+            ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
                 if !items.is_empty() {
                     let event = tabs(ui, "requests", &items, self.active.unwrap_or(usize::MAX));
                     self.tab_event(event);
                 }
             });
+            let rest = ui.max_rect().with_min_x(ui.cursor().left());
+            let line = egui::Stroke::new(1.0, p.line);
+            ui.painter()
+                .hline(rest.x_range(), ui.min_rect().bottom() - 0.5, line);
             self.top_bar(ui);
         });
         let Some(index) = self.active.filter(|i| *i < self.pages.len()) else {
@@ -1220,16 +1217,14 @@ impl CollectionTab {
     }
 
     fn empty(&mut self, ui: &mut Ui) {
-        let p = palette(ui);
+        controls::empty_state(ui, &icons::FOLDER, &self.name, tr(i18n::PICK_A_REQUEST));
+        ui.add_space(16.0);
         ui.vertical_centered(|ui| {
-            ui.add_space(90.0);
-            ui.label(RichText::new(&self.name).size(20.0).strong());
-            ui.add_space(6.0);
-            ui.label(RichText::new(tr(i18n::PICK_A_REQUEST)).color(p.muted));
-            ui.add_space(14.0);
-            if ui.button(tr(i18n::NEW_REQUEST)).clicked() {
+            let new = tr(i18n::NEW_REQUEST);
+            if controls::icon_text_button(ui, &icons::PLUS, new, true).clicked() {
                 self.dialog = Some(Dialog::new_request(""));
             }
+            ui.add_space(4.0);
             if ui.button(tr(i18n::RUN_COLLECTION)).clicked() {
                 self.open_runner("");
             }
@@ -1436,7 +1431,8 @@ fn request_page(
     let p = palette(ui);
     let width = ui.available_width();
     let height = ui.available_height();
-    let below = settings.response_layout == ResponseLayout::Below;
+    // Side by side needs room for both.
+    let below = settings.response_layout == ResponseLayout::Below || ui.available_width() < 640.0;
     let elapsed = r.running.as_ref().map(|r| r.started.elapsed());
     let pretty_limit = settings.pretty_limit_kb as usize * 1024;
     let wrap = settings.wrap_lines;
@@ -1462,13 +1458,19 @@ fn request_page(
             let outcome = r.outcome.as_deref();
             r.view.ui(ui, outcome, elapsed, wrap, pretty_limit, acts);
         });
-    CentralPanel::no_frame().show(ui, |ui| {
+    // Some room between the editor and the edge of the response.
+    let margin = Margin {
+        right: 10,
+        ..Margin::ZERO
+    };
+    let editor = CentralPanel::no_frame().frame(Frame::new().inner_margin(margin));
+    editor.show(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(&r.draft.name).strong());
+            ui.label(RichText::new(&r.draft.name).font(theme::semibold(13.5)));
             if r.dirty() {
                 ui.label(RichText::new(tr(i18n::UNSAVED)).small().color(p.muted));
                 if ui
-                    .small_button(tr(i18n::SAVE))
+                    .add(controls::small_button(tr(i18n::SAVE)))
                     .on_hover_text("Ctrl+S")
                     .clicked()
                 {
@@ -1476,11 +1478,11 @@ fn request_page(
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button(tr(i18n::CODE)).clicked() {
+                if ui.add(controls::small_button(tr(i18n::CODE))).clicked() {
                     acts.push(Act::Code);
                 }
                 if ui
-                    .small_button("cURL")
+                    .add(controls::small_button("cURL"))
                     .on_hover_text(tr(i18n::COPY_CURL))
                     .clicked()
                 {

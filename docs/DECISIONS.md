@@ -80,6 +80,20 @@ the keyring) runs on tokio or on the collection's thread, and the window only re
 `app/src/i18n.rs` with the three translations side by side, and a test checks that every character used has a glyph
 in the bundled fonts.
 
+**The controls are our own.** `widgets/controls.rs` and `widgets/choice.rs` have the drop-downs, segmented choices,
+switches and check boxes every view uses, painted with egui and the palette of the theme, the same as in ThunderDB and
+ThunderGit. They report their role, name and state to screen readers as egui's do.
+
+**On Windows the text uses Segoe UI**, read from the system's fonts folder and not shipped. If it can't be read, and on
+other systems, egui's own font is used.
+
+**Several collections are handled from the list.** Those hidden by the filter are never touched, and removing more than
+one asks first. Removing never deletes files. Folders stay collapsed between sessions; while there is a filter they are
+all shown open, so nothing it finds is hidden.
+
+**In a narrow window the response goes under the request**, whatever the setting says: side by side, neither would be
+usable.
+
 ## Secrets and privacy
 
 **Secrets go to the keyring, never to a file.** A secret environment variable keeps its value in the Windows Credential

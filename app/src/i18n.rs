@@ -42,6 +42,15 @@ pub fn number(value: usize) -> String {
     out
 }
 
+/// `3 collections`, `1 collection`.
+pub fn count(value: usize, one: Text, many: Text) -> String {
+    format!(
+        "{} {}",
+        number(value),
+        tr(if value == 1 { one } else { many })
+    )
+}
+
 macro_rules! texts {
     ($($name:ident = $es:literal, $ca:literal, $en:literal;)*) => {
         $(pub const $name: Text = Text::new($es, $ca, $en);)*
@@ -57,6 +66,24 @@ texts! {
     ADD_HEADER = "Añadir cabecera", "Afegeix una capçalera", "Add header";
     ADD_PARAM = "Añadir parámetro", "Afegeix un paràmetre", "Add parameter";
     ADD_TO = "Añadir a", "Afegeix a", "Add to";
+    CLEAR_SEARCH = "Vaciar la búsqueda", "Buida la cerca", "Clear the search";
+    CLEAR_SELECTION = "Quitar la selección", "Treu la selecció", "Clear selection";
+    COLLECTION_ONE = "colección", "col·lecció", "collection";
+    COLLECTION_MANY = "colecciones", "col·leccions", "collections";
+    FOLDER = "Carpeta", "Carpeta", "Folder";
+    FOLD_ALL = "Plegar todas", "Plega-les totes", "Collapse all";
+    UNFOLD_ALL = "Desplegar todas", "Desplega-les totes", "Expand all";
+    MOVE_TO_FOLDER = "Mover a carpeta…", "Mou a una carpeta…", "Move to folder…";
+    NO_FOLDER = "Sin carpeta", "Sense carpeta", "No folder";
+    NO_MATCHES = "No hay coincidencias", "No hi ha coincidències", "No matches";
+    SELECT = "Seleccionar", "Selecciona", "Select";
+    SELECT_ALL_COLLECTIONS = "Seleccionar todas", "Selecciona-les totes", "Select all";
+    SELECTED_ONE = "seleccionada", "seleccionada", "selected";
+    SELECTED_MANY = "seleccionadas", "seleccionades", "selected";
+    SHORTCUT_PICK = "Seleccionar varias colecciones de la lista", "Selecciona diverses col·leccions de la llista", "Select several collections of the list";
+    SHORTCUT_PICK_ALL = "Seleccionar todas las colecciones de la lista", "Selecciona totes les col·leccions de la llista", "Select every collection of the list";
+    SHORTCUT_PICK_REMOVE = "Quitar de la lista las seleccionadas", "Treu de la llista les seleccionades", "Remove the selected ones from the list";
+    TYPE_TO_SEARCH = "Escribe para buscar", "Escriu per cercar", "Type to search";
     ADD_VARIABLE = "Añadir variable", "Afegeix una variable", "Add variable";
     ALL_RELEASES = "Todas las versiones", "Totes les versions", "All releases";
     ALREADY_EXISTS = "Ya existe", "Ja existeix", "It already exists";
@@ -275,6 +302,8 @@ texts! {
     REFRESH_CAPTURES = "Actualizar capturas", "Actualitza les captures", "Refresh captures";
     REMOTE_ADDRESS = "Dirección remota", "Adreça remota", "Remote address";
     REMOVED = "quitado", "tret", "removed";
+    REMOVE_COLLECTIONS = "¿Quitar estas colecciones de la lista?", "Vols treure aquestes col·leccions de la llista?", "Remove these collections from the list?";
+    REMOVE_COLLECTIONS_BODY = "Sus archivos se quedan donde están.", "Els seus fitxers es queden on són.", "Their files stay where they are.";
     REMOVE_FROM_LIST = "Quitar de la lista", "Treu de la llista", "Remove from the list";
     RENAME = "Renombrar", "Canvia el nom", "Rename";
     REPORT_ISSUE = "Informar de un problema", "Informa d'un problema", "Report a problem";

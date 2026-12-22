@@ -50,6 +50,7 @@ pub enum Active {
 }
 
 enum Question {
+    RemoveCollections(Vec<PathBuf>),
     CloseTab(usize),
     Quit,
 }
@@ -479,11 +480,34 @@ impl Shell {
         for out in outs {
             match out {
                 HomeOut::Open(path) => self.open_collection(&path),
-                HomeOut::Remove(path) => {
-                    self.collections.retain(|c| c.path != path);
-                    self.session_rest
-                        .collections
-                        .remove(&path.display().to_string());
+                HomeOut::Remove(paths) if paths.len() > 1 => {
+                    /// Names listed one by one in the question.
+                    const NAMED: usize = 10;
+                    let entries = self.collections.iter();
+                    let mut names: Vec<String> = entries
+                        .filter(|c| paths.contains(&c.path))
+                        .map(|c| c.name.clone())
+                        .collect();
+                    if names.len() > NAMED {
+                        let more = names.len() - NAMED;
+                        names.truncate(NAMED);
+                        names.push(format!("+ {}", i18n::number(more)));
+                    }
+                    let body = tr(i18n::REMOVE_COLLECTIONS_BODY);
+                    let confirm = Confirm::new(
+                        tr(i18n::REMOVE_COLLECTIONS),
+                        format!("{}\n\n{body}", names.join("\n")),
+                        tr(i18n::REMOVE_FROM_LIST),
+                    );
+                    self.confirm = Some((confirm, Question::RemoveCollections(paths)));
+                }
+                HomeOut::Remove(paths) => self.remove_collections(&paths),
+                HomeOut::SetFolder(paths, folder) => {
+                    for entry in &mut self.collections {
+                        if paths.contains(&entry.path) {
+                            entry.folder.clone_from(&folder);
+                        }
+                    }
                     self.send(StorageCmd::SaveCollections(self.collections.clone()));
                 }
                 HomeOut::Error(error) => self.notices.error(error),
@@ -494,6 +518,17 @@ impl Shell {
                 }
             }
         }
+    }
+
+    /// Takes these collections out of the list; their files stay.
+    fn remove_collections(&mut self, paths: &[PathBuf]) {
+        self.collections.retain(|c| !paths.contains(&c.path));
+        for path in paths {
+            self.session_rest
+                .collections
+                .remove(&path.display().to_string());
+        }
+        self.send(StorageCmd::SaveCollections(self.collections.clone()));
     }
 
     pub fn ui(&mut self, ui: &mut Ui) {
@@ -781,21 +816,30 @@ impl Shell {
                 Active::Collection(i) => i + 1,
             }
         };
+        // The page starts right under the tabs.
+        let gap = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
         let event = tabs(ui, "collections", &items, active);
+        ui.spacing_mut().item_spacing.y = gap;
         if settings_open {
             self.preferences(ui);
         } else {
             match self.active {
                 Active::Home => {
                     let open: Vec<PathBuf> = self.tabs.iter().map(|t| t.path.clone()).collect();
+                    let mut folded = self.settings.folded.clone();
                     let outs = self.home.ui(
                         ui,
                         &self.collections,
                         &open,
                         &self.settings,
+                        &mut folded,
                         &self.cx.runtime,
                         &self.cx.waker,
                     );
+                    if folded != self.settings.folded {
+                        self.settings.folded = folded;
+                        self.send(StorageCmd::SaveSettings(self.settings.clone().sanitized()));
+                    }
                     self.home_outputs(outs);
                 }
                 Active::Collection(i) => {
@@ -847,6 +891,7 @@ impl Shell {
             && accepted
         {
             match question {
+                Question::RemoveCollections(paths) => self.remove_collections(&paths),
                 Question::CloseTab(i) => self.close_tab(i),
                 Question::Quit => {
                     self.quitting = true;
@@ -855,6 +900,11 @@ impl Shell {
             }
         }
         self.home.dialogs(ctx, &self.cx.runtime, &self.cx.waker);
+        let folders = self.collections.iter().map(|c| c.folder.clone());
+        let folders = folders.filter(|f| !f.is_empty()).collect();
+        if let Some(out) = self.home.folder_dialog(ctx, &folders) {
+            self.home_outputs(vec![out]);
+        }
         if self.shortcuts_open {
             self.shortcuts_dialog(ctx);
         }
@@ -866,20 +916,23 @@ impl Shell {
     fn shortcuts_dialog(&mut self, ctx: &Context) {
         let mut close = false;
         let modal = dialog(ctx, "shortcuts").show(ctx, |ui| {
-            ui.set_width(460.0);
+            ui.set_width(520.0);
             ui.heading(tr(i18n::SHORTCUTS));
             ui.add_space(8.0);
-            egui::Grid::new("shortcut-grid")
-                .num_columns(2)
-                .spacing([24.0, 6.0])
-                .striped(true)
-                .show(ui, |ui| {
-                    for (keys, what) in SHORTCUTS {
-                        ui.label(RichText::new(*keys).monospace());
-                        ui.label(tr(*what));
-                        ui.end_row();
-                    }
-                });
+            // The title, the button and the margins stay in sight in a low window.
+            theme::dialog_scroll(ctx, 170.0).show(ui, |ui| {
+                egui::Grid::new("shortcut-grid")
+                    .num_columns(2)
+                    .spacing([24.0, 6.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for (keys, what) in SHORTCUTS {
+                            ui.label(RichText::new(*keys).monospace());
+                            ui.label(tr(*what));
+                            ui.end_row();
+                        }
+                    });
+            });
             ui.add_space(10.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button(tr(i18n::CLOSE)).clicked() {
@@ -902,7 +955,10 @@ impl Shell {
             ui.set_width(380.0);
             ui.heading(tr(i18n::UPDATE_TITLE));
             ui.add_space(6.0);
-            ui.label(RichText::new(format!("ThunderAPI {}", release.version)).strong());
+            ui.label(
+                RichText::new(format!("ThunderAPI {}", release.version))
+                    .font(theme::semibold(13.5)),
+            );
             ui.label(
                 RichText::new(format!(
                     "{} {}",
@@ -985,6 +1041,9 @@ const SHORTCUTS: &[(&str, thunderapi_core::Text)] = &[
     ("Ctrl+O", i18n::SHORTCUT_OPEN),
     ("Ctrl+I", i18n::SHORTCUT_IMPORT),
     ("Ctrl+Shift+H", i18n::SHORTCUT_HOME),
+    ("Ctrl+Click / Shift+Click", i18n::SHORTCUT_PICK),
+    ("Ctrl+A", i18n::SHORTCUT_PICK_ALL),
+    ("Del", i18n::SHORTCUT_PICK_REMOVE),
     ("Ctrl+,", i18n::SHORTCUT_SETTINGS),
     ("F1", i18n::SHORTCUT_HELP),
     ("F12", i18n::SHORTCUT_PERF),
@@ -1116,6 +1175,104 @@ mod tests {
         settle(&mut h, |s| !s.tabs[0].dirty());
         let file = std::fs::read_to_string(root.join("List products.yml")).unwrap();
         assert!(file.contains("/products?page=2"), "{file}");
+    }
+
+    /// The window with these collections in the list.
+    fn with_collections(config: &Path, names: &[&str]) -> Harness<'static, Option<Shell>> {
+        let mut h = harness(config);
+        shell(&mut h).collections = names
+            .iter()
+            .map(|name| CollectionEntry::new(PathBuf::from("/tmp").join(name)))
+            .collect();
+        shell(&mut h).sort_and_save_collections();
+        h.run_steps(3);
+        h
+    }
+
+    fn listed(h: &mut Harness<'_, Option<Shell>>) -> Vec<String> {
+        let entries = shell(h).collections.iter();
+        entries.map(|c| c.name.clone()).collect()
+    }
+
+    fn tick(h: &mut Harness<'_, Option<Shell>>, name: &str) {
+        h.get_by_label(&format!("{} {name}", tr(i18n::SELECT)))
+            .click();
+        h.run_steps(3);
+    }
+
+    #[test]
+    fn several_collections_are_removed_at_once() {
+        let config = tempfile::tempdir().unwrap();
+        let mut h = with_collections(config.path(), &["one", "two", "three"]);
+        tick(&mut h, "one");
+        tick(&mut h, "three");
+        h.get_by_label(tr(i18n::REMOVE_FROM_LIST)).click();
+        h.run_steps(3);
+        assert_eq!(listed(&mut h).len(), 3, "it asks first");
+        h.get_all_by_label(tr(i18n::REMOVE_FROM_LIST))
+            .last()
+            .unwrap()
+            .click();
+        h.run_steps(3);
+        assert_eq!(listed(&mut h), ["two"]);
+        assert!(shell(&mut h).tabs.is_empty(), "nothing opens");
+    }
+
+    #[test]
+    fn collections_hidden_by_the_filter_are_left_out() {
+        let config = tempfile::tempdir().unwrap();
+        let mut h = with_collections(config.path(), &["one", "two", "three"]);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.run_steps(3);
+        shell(&mut h).home.filter = "two".into();
+        h.run_steps(3);
+        h.key_press(Key::Delete);
+        h.run_steps(3);
+        assert_eq!(listed(&mut h), ["one", "three"]);
+    }
+
+    #[test]
+    fn folders_collapse_and_stay_so() {
+        let config = tempfile::tempdir().unwrap();
+        let mut h = with_collections(config.path(), &["one", "two", "three"]);
+        tick(&mut h, "one");
+        h.get_by_label(tr(i18n::MOVE_TO_FOLDER)).click();
+        h.run_steps(3);
+        h.event(egui::Event::Text("Work".into()));
+        h.run_steps(2);
+        h.get_by_label(tr(i18n::SAVE)).click();
+        h.run_steps(3);
+        h.get_by_label("Work").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("one").is_none());
+        assert!(h.query_by_label("two").is_some());
+
+        // The filter finds what is in a collapsed folder.
+        shell(&mut h).home.filter = "one".into();
+        h.run_steps(3);
+        assert!(h.query_by_label("one").is_some());
+
+        // Kept for the next time.
+        shell(&mut h).shutdown();
+        drop(h);
+        let mut h = harness(config.path());
+        assert!(h.query_by_label("one").is_none());
+        h.get_by_label(tr(i18n::UNFOLD_ALL)).click();
+        h.run_steps(3);
+        assert!(h.query_by_label("one").is_some());
+    }
+
+    #[test]
+    fn the_shortcuts_fit_in_a_small_window() {
+        let config = tempfile::tempdir().unwrap();
+        let mut h = harness(config.path());
+        h.set_size(egui::vec2(820.0, 420.0));
+        shell(&mut h).shortcuts_open = true;
+        h.run_steps(5);
+        let title = h.get_all_by_label(tr(i18n::SHORTCUTS)).last().unwrap();
+        assert!(title.rect().top() > 0.0, "the title is cut");
+        let close = h.get_all_by_label(tr(i18n::CLOSE)).last().unwrap();
+        assert!(close.rect().bottom() < 420.0, "the button is cut");
     }
 
     #[test]

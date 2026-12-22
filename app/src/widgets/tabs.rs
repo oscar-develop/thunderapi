@@ -5,7 +5,9 @@
 
 use std::sync::Arc;
 
+use super::controls;
 use super::icons::{self, Icon};
+use super::list::line_job;
 
 use crate::i18n::{self, tr};
 use crate::theme::{self, palette};
@@ -17,7 +19,7 @@ use eframe::egui::{
 /// Size of the pull and push icons in a tab.
 const COUNT_ICON: f32 = 13.0;
 
-const HEIGHT: f32 = 36.0;
+const HEIGHT: f32 = 40.0;
 const MAX_TITLE: f32 = 200.0;
 /// Gap between tabs.
 const GAP: f32 = 2.0;
@@ -199,8 +201,8 @@ fn one(
     let hovered = response.contains_pointer();
     let body = Rect::from_min_max(pos2(rect.left(), rect.top() + 4.0), rect.max);
     let corners = CornerRadius {
-        nw: 7,
-        ne: 7,
+        nw: 9,
+        ne: 9,
         sw: 0,
         se: 0,
     };
@@ -208,12 +210,20 @@ fn one(
     let painter = ui.painter();
     if selected {
         painter.rect_filled(body, corners, p.bg);
-        // The whole rounded border, in the brand colour, marks the open tab.
         painter.rect_stroke(
             body,
             corners,
-            Stroke::new(0.75, p.accent.gamma_multiply(0.7)),
+            Stroke::new(1.0, p.line),
             eframe::egui::StrokeKind::Inside,
+        );
+        // A line on top, in the brand colour, marks the open tab.
+        painter.rect_filled(
+            Rect::from_min_size(
+                pos2(body.left() + 8.0, body.top()),
+                vec2(body.width() - 16.0, 2.5),
+            ),
+            1.25,
+            p.accent,
         );
         // No bottom border: the tab joins its content.
         painter.rect_filled(
@@ -232,7 +242,8 @@ fn one(
     let y = body.center().y;
     if let Some(icon) = &tab.icon {
         let at = Rect::from_min_size(pos2(x, y - 8.0), vec2(16.0, 16.0));
-        icons::paint(painter, at, icon, color);
+        let tint = if selected { p.accent_ink } else { color };
+        icons::paint(painter, at, icon, tint);
         x += lead;
     }
     let title_y = match &sub {
@@ -278,7 +289,7 @@ fn one(
         _ => response,
     };
     let mut menu = None;
-    response.context_menu(|ui| {
+    controls::context_menu(&response, |ui| {
         if tab.renamable && ui.button(tr(i18n::RENAME)).clicked() {
             menu = Some(TabEvent::Rename(index));
         }
@@ -313,32 +324,6 @@ fn pill_width(text: &Galley) -> f32 {
     (text.size().x + 8.0).max(16.0)
 }
 
-/// One line of text cut to `width`, with no line breaks or control characters: titles of any
-/// size cost the same to lay out.
-fn line_job(
-    text: &str,
-    font: eframe::egui::FontId,
-    color: eframe::egui::Color32,
-    width: f32,
-) -> eframe::egui::text::LayoutJob {
-    let max_chars = (width / 3.0).max(1.0) as usize + 1;
-    let mut shown = String::with_capacity(max_chars.min(text.len()));
-    for c in text.chars().take(max_chars) {
-        shown.push(match c {
-            '\n' => '↵',
-            '\t' => ' ',
-            c if c.is_control() => '·',
-            c => c,
-        });
-    }
-    let mut job = eframe::egui::text::LayoutJob::single_section(
-        shown,
-        eframe::egui::TextFormat::simple(font, color),
-    );
-    job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(width.max(1.0));
-    job.break_on_newline = false;
-    job
-}
 #[cfg(test)]
 mod tests {
     use super::{count_text, move_tab};

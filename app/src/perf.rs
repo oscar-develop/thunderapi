@@ -7,6 +7,7 @@ use eframe::egui::{Align2, Area, Context, Frame, Id, RichText, vec2};
 
 use crate::i18n::{self, tr};
 use crate::theme::palette;
+use crate::widgets::controls;
 
 const SAMPLES: usize = 600;
 
@@ -80,7 +81,8 @@ impl Perf {
                             text += &format!("\nfps        {:5.0}", 1000.0 / interval.average);
                         }
                         ui.label(RichText::new(text).monospace());
-                        let toggle = ui.checkbox(&mut self.continuous, tr(i18n::PERF_CONTINUOUS));
+                        let toggle =
+                            controls::check(ui, &mut self.continuous, tr(i18n::PERF_CONTINUOUS));
                         if toggle.changed() {
                             self.reset();
                         }

@@ -9,7 +9,8 @@ use thunderapi_engine::http;
 use super::fields::{self, Lang};
 use super::request::Act;
 use crate::i18n::{self, tr};
-use crate::theme::{Palette, palette};
+use crate::theme::{self, Palette, palette};
+use crate::widgets::controls;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -149,25 +150,19 @@ impl ResponseView {
                     },
                 ),
             ] {
-                let text = if tab == Tab::Tests && failed > 0 {
-                    RichText::new(label).color(p.error)
-                } else if self.tab == tab {
-                    RichText::new(label).color(p.accent_ink).strong()
-                } else {
-                    RichText::new(label)
-                };
-                if ui.selectable_label(self.tab == tab, text).clicked() {
+                let color = (tab == Tab::Tests && failed > 0).then_some(p.error);
+                if controls::text_tab(ui, &label, self.tab == tab, color).clicked() {
                     self.tab = tab;
                 }
             }
             if self.tab == Tab::Body {
-                ui.separator();
-                ui.selectable_value(
+                ui.add_space(6.0);
+                controls::segmented(
+                    ui,
+                    "raw",
                     &mut self.raw,
-                    false,
-                    RichText::new(tr(i18n::PRETTY)).small(),
+                    &[(false, tr(i18n::PRETTY)), (true, tr(i18n::RAW))],
                 );
-                ui.selectable_value(&mut self.raw, true, RichText::new(tr(i18n::RAW)).small());
             }
         });
         ui.separator();
@@ -191,8 +186,8 @@ impl ResponseView {
                     let color = status_color(p, r.status);
                     ui.label(
                         RichText::new(format!("{} {}", r.status, r.status_text))
-                            .color(color)
-                            .strong(),
+                            .font(theme::semibold(13.5))
+                            .color(color),
                     );
                     ui.label(RichText::new(time_text(r.time)).color(p.muted));
                     let mut size = size_text(r.body.len());
@@ -204,8 +199,8 @@ impl ResponseView {
                 (None, Some(e)) => {
                     ui.label(
                         RichText::new(tr(i18n::REQUEST_FAILED))
-                            .color(p.error)
-                            .strong(),
+                            .font(theme::semibold(13.5))
+                            .color(p.error),
                     );
                     ui.label(RichText::new(e).color(p.error));
                 }
@@ -216,13 +211,13 @@ impl ResponseView {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .small_button(tr(i18n::CAPTURE))
+                    .add(controls::small_button(tr(i18n::CAPTURE)))
                     .on_hover_text(tr(i18n::CAPTURE_HELP))
                     .clicked()
                 {
                     acts.push(Act::Capture);
                 }
-                if ui.small_button(tr(i18n::COPY)).clicked() {
+                if ui.add(controls::small_button(tr(i18n::COPY))).clicked() {
                     ui.ctx().copy_text(body_text(outcome));
                 }
             });
@@ -384,7 +379,7 @@ fn timeline(ui: &mut Ui, outcome: &Outcome) {
     ui.label(
         RichText::new(format!("{} {}", sent.method, sent.url))
             .monospace()
-            .strong(),
+            .font(theme::semibold(13.5)),
     );
     ui.add_space(4.0);
     kv_grid(ui, "sent-headers", &sent.headers);
@@ -457,7 +452,7 @@ fn results(ui: &mut Ui, outcome: &Outcome) {
         return;
     }
     if !outcome.assertions.is_empty() {
-        ui.label(RichText::new(tr(i18n::ASSERTIONS)).strong());
+        ui.label(RichText::new(tr(i18n::ASSERTIONS)).font(theme::semibold(13.5)));
         for a in &outcome.assertions {
             let mut text = format!("{} {} {}", a.expression, a.operator, a.value);
             if let Some(actual) = &a.actual
@@ -470,7 +465,7 @@ fn results(ui: &mut Ui, outcome: &Outcome) {
         ui.add_space(8.0);
     }
     if !outcome.tests.is_empty() {
-        ui.label(RichText::new(tr(i18n::TESTS)).strong());
+        ui.label(RichText::new(tr(i18n::TESTS)).font(theme::semibold(13.5)));
         for t in &outcome.tests {
             mark(ui, t.passed, t.name.clone(), t.error.as_ref());
         }
@@ -480,7 +475,7 @@ fn results(ui: &mut Ui, outcome: &Outcome) {
         ui.label(RichText::new(format!("{}: {}", e.label, e.error)).color(p.error));
     }
     if !outcome.logs.is_empty() {
-        ui.label(RichText::new(tr(i18n::CONSOLE)).strong());
+        ui.label(RichText::new(tr(i18n::CONSOLE)).font(theme::semibold(13.5)));
         for line in &outcome.logs {
             let color = match line.level.as_str() {
                 "error" => p.error,

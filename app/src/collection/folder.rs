@@ -8,6 +8,7 @@ use thunderapi_collection::{CollectionInfo, Defaults, Folder};
 use super::fields::{self, Lang, Names};
 use crate::i18n::{self, tr};
 use crate::theme::{self, palette};
+use crate::widgets::controls;
 use crate::worker::Cmd;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,7 +128,7 @@ impl FolderPage {
             } else {
                 format!("{} · {}", tr(i18n::FOLDER_SETTINGS), self.name)
             };
-            ui.label(RichText::new(title).size(16.0).strong());
+            ui.label(RichText::new(title).font(theme::semibold(16.0)));
             if self.dirty() {
                 ui.label(RichText::new(tr(i18n::UNSAVED)).small().color(p.muted));
                 if ui
@@ -158,7 +159,9 @@ impl FolderPage {
                 sections.push((Section::Info, tr(i18n::INFO)));
             }
             for (s, label) in sections {
-                ui.selectable_value(&mut self.section, s, label);
+                if controls::text_tab(ui, label, self.section == s, None).clicked() {
+                    self.section = s;
+                }
             }
         });
         ui.separator();
@@ -212,10 +215,16 @@ impl FolderPage {
                         );
                     }
                     Section::Vars => {
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(response_vars, false, tr(i18n::PRE_REQUEST_VARS));
-                            ui.selectable_value(response_vars, true, tr(i18n::POST_RESPONSE_VARS));
-                        });
+                        controls::segmented(
+                            ui,
+                            "vars-when",
+                            response_vars,
+                            &[
+                                (false, tr(i18n::PRE_REQUEST_VARS)),
+                                (true, tr(i18n::POST_RESPONSE_VARS)),
+                            ],
+                        );
+                        ui.add_space(6.0);
                         if *response_vars {
                             fields::response_vars(
                                 ui,
@@ -233,10 +242,16 @@ impl FolderPage {
                         }
                     }
                     Section::Script => {
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(after, false, tr(i18n::PRE_REQUEST));
-                            ui.selectable_value(after, true, tr(i18n::POST_RESPONSE));
-                        });
+                        controls::segmented(
+                            ui,
+                            "script-when",
+                            after,
+                            &[
+                                (false, tr(i18n::PRE_REQUEST)),
+                                (true, tr(i18n::POST_RESPONSE)),
+                            ],
+                        );
+                        ui.add_space(6.0);
                         let text = if *after {
                             &mut defaults.scripts.after
                         } else {

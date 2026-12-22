@@ -1,7 +1,7 @@
 //! The small windows of a collection: new request or folder, from cURL, rename, move, delete,
 //! close with unsaved changes, and the code of a request in other languages.
 
-use eframe::egui::{self, Align, ComboBox, Layout, RichText, TextEdit, Ui};
+use eframe::egui::{self, Align, Layout, RichText, TextEdit, Ui};
 use thunderapi_engine::codegen::{self, Language};
 use thunderapi_engine::http::Outgoing;
 
@@ -10,6 +10,7 @@ use super::request::METHODS;
 use super::{CollectionTab, TabCx, sidebar};
 use crate::i18n::{self, tr};
 use crate::theme::{self, dialog, palette};
+use crate::widgets::controls;
 use crate::worker::Cmd;
 
 pub enum Dialog {
@@ -140,10 +141,7 @@ pub fn show(tab: &mut CollectionTab, mut d: Dialog, ctx: &egui::Context, _cx: &T
             } => {
                 ui.heading(tr(i18n::NEW_REQUEST));
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.selectable_value(graphql, false, "HTTP");
-                    ui.selectable_value(graphql, true, "GraphQL");
-                });
+                controls::segmented(ui, "kind", graphql, &[(false, "HTTP"), (true, "GraphQL")]);
                 ui.add_space(6.0);
                 ui.label(tr(i18n::NAME));
                 ui.add(TextEdit::singleline(name).desired_width(f32::INFINITY))
@@ -152,18 +150,14 @@ pub fn show(tab: &mut CollectionTab, mut d: Dialog, ctx: &egui::Context, _cx: &T
                 ui.label("URL");
                 ui.horizontal(|ui| {
                     if !*graphql {
-                        ComboBox::from_id_salt("new-method")
-                            .width(80.0)
-                            .selected_text(method.as_str())
-                            .show_ui(ui, |ui| {
-                                for m in METHODS {
-                                    ui.selectable_value(method, (*m).to_owned(), *m);
-                                }
-                            });
+                        let methods: Vec<(String, &str)> =
+                            METHODS.iter().map(|m| ((*m).to_owned(), *m)).collect();
+                        controls::select(ui, "new-method", Some(104.0), method, &methods);
                     }
                     ui.add(
                         TextEdit::singleline(url)
                             .font(theme::mono())
+                            .align(eframe::egui::Align2::LEFT_CENTER)
                             .hint_text(tr(i18n::URL_HINT))
                             .desired_width(f32::INFINITY),
                     );
@@ -209,19 +203,7 @@ pub fn show(tab: &mut CollectionTab, mut d: Dialog, ctx: &egui::Context, _cx: &T
                 ui.heading(tr(i18n::MOVE_TO));
                 ui.add_space(8.0);
                 let list = folders(&c);
-                let shown = list
-                    .iter()
-                    .find(|(id, _)| id == folder)
-                    .map(|(_, n)| n.clone())
-                    .unwrap_or_default();
-                ComboBox::from_id_salt("move-to")
-                    .width(400.0)
-                    .selected_text(shown)
-                    .show_ui(ui, |ui| {
-                        for (id, name) in &list {
-                            ui.selectable_value(folder, id.clone(), name);
-                        }
-                    });
+                controls::select(ui, "move-to", Some(400.0), folder, &list);
                 answer = buttons(ui, tr(i18n::MOVE), true);
             }
             Dialog::Delete { name, .. } => {
@@ -266,20 +248,15 @@ pub fn show(tab: &mut CollectionTab, mut d: Dialog, ctx: &egui::Context, _cx: &T
                 ui.set_width(640.0);
                 ui.heading(tr(i18n::CODE));
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    for l in Language::ALL {
-                        if ui.selectable_label(*language == l, l.label()).clicked() {
-                            *language = l;
-                            *text = codegen::generate(out, l);
-                        }
-                    }
-                });
+                let languages: Vec<(Language, &str)> =
+                    Language::ALL.into_iter().map(|l| (l, l.label())).collect();
+                if controls::segmented(ui, "language", language, &languages) {
+                    *text = codegen::generate(out, *language);
+                }
                 ui.add_space(6.0);
-                egui::ScrollArea::vertical()
-                    .max_height(420.0)
-                    .show(ui, |ui| {
-                        fields::code_view(ui, "code-snippet", text, Lang::Text, false);
-                    });
+                theme::dialog_scroll(ctx, 220.0).show(ui, |ui| {
+                    fields::code_view(ui, "code-snippet", text, Lang::Text, false);
+                });
                 ui.label(RichText::new(tr(i18n::CODE_HELP)).small().color(p.muted));
                 ui.add_space(8.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -296,11 +273,9 @@ pub fn show(tab: &mut CollectionTab, mut d: Dialog, ctx: &egui::Context, _cx: &T
                 ui.set_width(640.0);
                 ui.heading("cURL");
                 ui.add_space(6.0);
-                egui::ScrollArea::vertical()
-                    .max_height(360.0)
-                    .show(ui, |ui| {
-                        fields::code_view(ui, "curl-copy", text, Lang::Text, true);
-                    });
+                theme::dialog_scroll(ctx, 200.0).show(ui, |ui| {
+                    fields::code_view(ui, "curl-copy", text, Lang::Text, true);
+                });
                 ui.ctx().copy_text(text.clone());
                 ui.label(RichText::new(tr(i18n::COPIED)).small().color(p.ok));
                 ui.add_space(8.0);

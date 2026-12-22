@@ -3,7 +3,7 @@
 use eframe::egui::{Button, Context, RichText};
 
 use crate::i18n::{self, tr};
-use crate::theme::{dialog, palette};
+use crate::theme::{self, dialog, palette};
 
 pub struct Confirm {
     title: String,
@@ -34,7 +34,12 @@ impl Confirm {
             ui.label(&self.body);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let accept = Button::new(RichText::new(&self.action).color(p.bg)).fill(p.error);
+                let accept = Button::new(
+                    RichText::new(&self.action)
+                        .font(theme::semibold(13.5))
+                        .color(p.bg),
+                )
+                .fill(p.error);
                 if ui.add(accept).clicked() {
                     answer = Some(true);
                 }

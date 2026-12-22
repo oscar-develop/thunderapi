@@ -2,7 +2,7 @@
 //! environment, or a capture saved earlier. Rules say what doesn't count (volatile headers,
 //! JSON paths, order of lists, case, number tolerance, spaces).
 
-use eframe::egui::{self, ComboBox, RichText, TextEdit, Ui};
+use eframe::egui::{self, RichText, TextEdit, Ui};
 use thunderapi_collection::tree::Collection;
 use thunderapi_compare::capture::{Capture, Store};
 use thunderapi_compare::{BodyDiff, Comparison, Kind, LineTag, Rules, Side, compare};
@@ -10,10 +10,13 @@ use thunderapi_core::settings::Settings;
 use thunderapi_engine::exec::Outcome;
 use tokio_util::sync::CancellationToken;
 
+use super::environments::environment_choices;
 use super::response::{status_color, time_text};
 use crate::i18n::{self, tr};
 use crate::send;
 use crate::theme::{self, palette};
+use crate::widgets::choice::Choice;
+use crate::widgets::controls;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -142,7 +145,7 @@ impl ComparePage {
     ) -> Option<[Option<(String, String)>; 2]> {
         let p = palette(ui);
         let mut go = None;
-        ui.label(RichText::new(tr(i18n::COMPARE)).size(16.0).strong());
+        ui.label(RichText::new(tr(i18n::COMPARE)).font(theme::semibold(16.0)));
         ui.label(RichText::new(tr(i18n::COMPARE_HELP)).small().color(p.muted));
         ui.add_space(6.0);
         let requests: Vec<(String, String)> = c
@@ -164,70 +167,56 @@ impl ComparePage {
                         } else {
                             tr(i18n::RIGHT)
                         })
-                        .strong(),
+                        .font(theme::semibold(13.5)),
                     );
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut cfg.source, Source::Live, tr(i18n::SEND_NOW));
-                        ui.selectable_value(
-                            &mut cfg.source,
-                            Source::Capture,
-                            tr(i18n::SAVED_CAPTURE),
-                        );
-                    });
+                    controls::segmented(
+                        ui,
+                        "source",
+                        &mut cfg.source,
+                        &[
+                            (Source::Live, tr(i18n::SEND_NOW)),
+                            (Source::Capture, tr(i18n::SAVED_CAPTURE)),
+                        ],
+                    );
                     match cfg.source {
                         Source::Live => {
-                            let shown = requests
-                                .iter()
-                                .find(|(id, _)| *id == cfg.request)
-                                .map(|(_, n)| n.clone())
-                                .unwrap_or_else(|| tr(i18n::PICK_REQUEST).to_owned());
-                            ComboBox::from_id_salt("request")
-                                .width(ui.available_width() - 8.0)
-                                .selected_text(shown)
-                                .show_ui(ui, |ui| {
-                                    for (id, name) in &requests {
-                                        ui.selectable_value(&mut cfg.request, id.clone(), name);
-                                    }
-                                });
-                            let shown = if cfg.environment.is_empty() {
-                                tr(i18n::NO_ENVIRONMENT).to_owned()
-                            } else {
-                                cfg.environment.clone()
-                            };
-                            ComboBox::from_id_salt("env")
-                                .width(ui.available_width() - 8.0)
-                                .selected_text(shown)
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut cfg.environment,
-                                        String::new(),
-                                        tr(i18n::NO_ENVIRONMENT),
-                                    );
-                                    for e in &envs {
-                                        ui.selectable_value(&mut cfg.environment, e.clone(), e);
-                                    }
-                                });
+                            let width = ui.available_width() - 8.0;
+                            let names: Vec<&str> =
+                                requests.iter().map(|(_, n)| n.as_str()).collect();
+                            let at = requests.iter().position(|(id, _)| *id == cfg.request);
+                            let shown = at.map_or(tr(i18n::PICK_REQUEST), |i| names[i]);
+                            let (_, picked) = Choice::new("request", shown)
+                                .faint(at.is_none())
+                                .width(width)
+                                .show(ui, &names, at);
+                            if let Some(i) = picked {
+                                cfg.request.clone_from(&requests[i].0);
+                            }
+                            controls::select(
+                                ui,
+                                "env",
+                                Some(width),
+                                &mut cfg.environment,
+                                &environment_choices(envs.iter()),
+                            );
                         }
                         Source::Capture => {
                             let list = self.captures.as_deref().unwrap_or(&[]);
-                            let shown = list
+                            let names: Vec<String> = list
                                 .iter()
-                                .find(|k| k.id == cfg.capture)
                                 .map(|k| format!("{} · {}", k.name, k.created))
-                                .unwrap_or_else(|| tr(i18n::PICK_CAPTURE).to_owned());
-                            ComboBox::from_id_salt("capture")
+                                .collect();
+                            let at = list.iter().position(|k| k.id == cfg.capture);
+                            let shown = at.map_or(tr(i18n::PICK_CAPTURE), |i| names[i].as_str());
+                            let (_, picked) = Choice::new("capture", shown)
+                                .faint(at.is_none())
                                 .width(ui.available_width() - 8.0)
-                                .selected_text(shown)
-                                .show_ui(ui, |ui| {
-                                    for k in list {
-                                        let label = format!("{} · {}", k.name, k.created);
-                                        if ui.selectable_label(cfg.capture == k.id, label).clicked()
-                                        {
-                                            cfg.capture = k.id.clone();
-                                            self.results[i] = Some(k.side.clone());
-                                        }
-                                    }
-                                });
+                                .empty(tr(i18n::NO_CAPTURES))
+                                .show(ui, &names, at);
+                            if let Some(k) = picked.and_then(|i| list.get(i)) {
+                                cfg.capture.clone_from(&k.id);
+                                self.results[i] = Some(k.side.clone());
+                            }
                             if list.is_empty() {
                                 ui.label(
                                     RichText::new(tr(i18n::NO_CAPTURES)).small().color(p.muted),
@@ -261,9 +250,17 @@ impl ComparePage {
                     );
                 });
                 ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut self.rules.ignore_array_order, tr(i18n::IGNORE_ORDER));
-                    ui.checkbox(&mut self.rules.ignore_case, tr(i18n::IGNORE_CASE));
-                    ui.checkbox(&mut self.rules.ignore_whitespace, tr(i18n::IGNORE_SPACES));
+                    controls::check(
+                        ui,
+                        &mut self.rules.ignore_array_order,
+                        tr(i18n::IGNORE_ORDER),
+                    );
+                    controls::check(ui, &mut self.rules.ignore_case, tr(i18n::IGNORE_CASE));
+                    controls::check(
+                        ui,
+                        &mut self.rules.ignore_whitespace,
+                        tr(i18n::IGNORE_SPACES),
+                    );
                     ui.label(tr(i18n::NUMBER_TOLERANCE));
                     ui.add(
                         egui::DragValue::new(&mut self.rules.number_tolerance)
@@ -376,12 +373,16 @@ fn kind_text(kind: Kind) -> &'static str {
 fn report(ui: &mut Ui, cmp: &Comparison) {
     let p = palette(ui);
     if cmp.same() {
-        ui.label(RichText::new(tr(i18n::SAME)).color(p.ok).strong());
+        ui.label(
+            RichText::new(tr(i18n::SAME))
+                .font(theme::semibold(13.5))
+                .color(p.ok),
+        );
     } else {
         ui.label(
             RichText::new(format!("{} {}", cmp.differences(), tr(i18n::DIFFERENCES)))
-                .color(p.number)
-                .strong(),
+                .font(theme::semibold(13.5))
+                .color(p.number),
         );
     }
     for e in &cmp.rule_errors {
@@ -413,7 +414,7 @@ fn report(ui: &mut Ui, cmp: &Comparison) {
     }
     if !cmp.headers.is_empty() {
         ui.add_space(6.0);
-        ui.label(RichText::new(tr(i18n::HEADERS)).strong());
+        ui.label(RichText::new(tr(i18n::HEADERS)).font(theme::semibold(13.5)));
         egui::Grid::new("header-changes")
             .num_columns(4)
             .striped(true)
@@ -437,7 +438,7 @@ fn report(ui: &mut Ui, cmp: &Comparison) {
             });
     }
     ui.add_space(6.0);
-    ui.label(RichText::new(tr(i18n::BODY)).strong());
+    ui.label(RichText::new(tr(i18n::BODY)).font(theme::semibold(13.5)));
     match &cmp.body {
         BodyDiff::Json { changes } => {
             if changes.is_empty() {

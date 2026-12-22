@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use eframe::egui::{self, Align, ComboBox, Key, Layout, Modifiers, RichText, TextEdit, Ui};
+use eframe::egui::{self, Align, Key, Layout, Modifiers, RichText, TextEdit, Ui};
 use thunderapi_collection::{
     Body, BodyMode, FileBody, Param, ParamKind, Request, RequestKind, Setting,
 };
@@ -13,6 +13,9 @@ use super::fields::{self, Lang, Names, RowAction};
 use super::response::ResponseView;
 use crate::i18n::{self, tr};
 use crate::theme::{self, Palette, palette};
+use crate::widgets::choice::Choice;
+use crate::widgets::controls;
+use crate::widgets::icons;
 
 pub const METHODS: &[&str] = &[
     "GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "TRACE", "CONNECT",
@@ -161,23 +164,14 @@ impl RequestTab {
         let p = palette(ui);
         ui.horizontal(|ui| {
             let color = method_color(p, &self.draft.method);
-            ComboBox::from_id_salt(("method", self.key))
-                .width(86.0)
-                .selected_text(
-                    RichText::new(&self.draft.method)
-                        .color(color)
-                        .strong()
-                        .monospace(),
-                )
-                .show_ui(ui, |ui| {
-                    for m in METHODS {
-                        ui.selectable_value(
-                            &mut self.draft.method,
-                            (*m).to_owned(),
-                            RichText::new(*m).color(method_color(p, m)).monospace(),
-                        );
-                    }
-                });
+            let at = METHODS.iter().position(|m| *m == self.draft.method);
+            let (_, picked) = Choice::new(("method", self.key), &self.draft.method)
+                .tint(color)
+                .width(112.0)
+                .show(ui, METHODS, at);
+            if let Some(method) = picked.and_then(|i| METHODS.get(i)) {
+                self.draft.method = (*method).to_owned();
+            }
             let send_width = 92.0;
             let width = ui.available_width() - send_width - 8.0;
             let before = self.draft.url.clone();
@@ -191,14 +185,17 @@ impl RequestTab {
             }
             if self.running.is_some() {
                 if ui
-                    .add_sized([send_width, 24.0], egui::Button::new(tr(i18n::CANCEL)))
+                    .add_sized(
+                        [send_width, theme::CONTROL],
+                        egui::Button::new(tr(i18n::CANCEL)),
+                    )
                     .clicked()
                 {
                     acts.push(Act::Cancel);
                 }
             } else if ui
                 .add_sized(
-                    [send_width, 24.0],
+                    [send_width, theme::CONTROL],
                     theme::primary_button(ui, tr(i18n::SEND)),
                 )
                 .on_hover_text("Ctrl+Enter")
@@ -210,7 +207,6 @@ impl RequestTab {
     }
 
     fn sections_bar(&mut self, ui: &mut Ui) {
-        let p = palette(ui);
         let r = &self.draft;
         let count = |n: usize| {
             if n > 0 {
@@ -267,12 +263,7 @@ impl RequestTab {
                 (Section::Settings, tr(i18n::SETTINGS).to_owned()),
             ] {
                 let selected = self.section == section;
-                let text = if selected {
-                    RichText::new(label).color(p.accent_ink).strong()
-                } else {
-                    RichText::new(label)
-                };
-                if ui.selectable_label(selected, text).clicked() {
+                if controls::text_tab(ui, &label, selected, None).clicked() {
                     self.section = section;
                 }
             }
@@ -301,7 +292,9 @@ impl RequestTab {
                 );
                 if !cx.inherited_headers.is_empty() {
                     ui.add_space(14.0);
-                    ui.label(RichText::new(tr(i18n::INHERITED_HEADERS)).strong());
+                    ui.label(
+                        RichText::new(tr(i18n::INHERITED_HEADERS)).font(theme::semibold(13.5)),
+                    );
                     egui::Grid::new(("inherited", key))
                         .num_columns(3)
                         .spacing([16.0, 4.0])
@@ -341,14 +334,15 @@ impl RequestTab {
                 }
             }
             Section::Vars => {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.response_vars, false, tr(i18n::PRE_REQUEST_VARS));
-                    ui.selectable_value(
-                        &mut self.response_vars,
-                        true,
-                        tr(i18n::POST_RESPONSE_VARS),
-                    );
-                });
+                controls::segmented(
+                    ui,
+                    "vars-when",
+                    &mut self.response_vars,
+                    &[
+                        (false, tr(i18n::PRE_REQUEST_VARS)),
+                        (true, tr(i18n::POST_RESPONSE_VARS)),
+                    ],
+                );
                 ui.add_space(6.0);
                 if self.response_vars {
                     fields::response_vars(ui, &format!("rvars{key}"), &mut r.response_vars);
@@ -357,10 +351,15 @@ impl RequestTab {
                 }
             }
             Section::Script => {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.after_script, false, tr(i18n::PRE_REQUEST));
-                    ui.selectable_value(&mut self.after_script, true, tr(i18n::POST_RESPONSE));
-                });
+                controls::segmented(
+                    ui,
+                    "script-when",
+                    &mut self.after_script,
+                    &[
+                        (false, tr(i18n::PRE_REQUEST)),
+                        (true, tr(i18n::POST_RESPONSE)),
+                    ],
+                );
                 ui.add_space(6.0);
                 let text = if self.after_script {
                     &mut r.scripts.after
@@ -418,7 +417,7 @@ fn body(ui: &mut Ui, key: u64, r: &mut Request, cx: &EditCx<'_>, acts: &mut Vec<
                 return;
             }
         };
-        ui.label(RichText::new(tr(i18n::QUERY)).strong());
+        ui.label(RichText::new(tr(i18n::QUERY)).font(theme::semibold(13.5)));
         fields::code(
             ui,
             &format!("gql{key}"),
@@ -428,7 +427,7 @@ fn body(ui: &mut Ui, key: u64, r: &mut Request, cx: &EditCx<'_>, acts: &mut Vec<
             Some(cx.names),
         );
         ui.add_space(8.0);
-        ui.label(RichText::new(tr(i18n::VARIABLES)).strong());
+        ui.label(RichText::new(tr(i18n::VARIABLES)).font(theme::semibold(13.5)));
         fields::code(
             ui,
             &format!("gqlvars{key}"),
@@ -442,15 +441,16 @@ fn body(ui: &mut Ui, key: u64, r: &mut Request, cx: &EditCx<'_>, acts: &mut Vec<
     let mode = r.body.mode();
     ui.horizontal(|ui| {
         ui.label(tr(i18n::BODY_MODE));
-        ComboBox::from_id_salt(("body-mode", key))
-            .selected_text(mode_label(mode))
-            .show_ui(ui, |ui| {
-                for m in BodyMode::HTTP {
-                    if ui.selectable_label(mode == m, mode_label(m)).clicked() && mode != m {
-                        r.body = convert_body(&r.body, m);
-                    }
-                }
-            });
+        let labels = BodyMode::HTTP.map(mode_label);
+        let at = BodyMode::HTTP.iter().position(|m| *m == mode);
+        let (_, picked) = Choice::new(("body-mode", key), mode_label(mode))
+            .search(false)
+            .show(ui, &labels, at);
+        if let Some(m) = picked.map(|i| BodyMode::HTTP[i])
+            && m != mode
+        {
+            r.body = convert_body(&r.body, m);
+        }
         if let Some(text) = match &mut r.body {
             Body::Json(t) => Some(t),
             _ => None,
@@ -508,13 +508,7 @@ fn body(ui: &mut Ui, key: u64, r: &mut Request, cx: &EditCx<'_>, acts: &mut Vec<
                             .hint_text("Content-Type")
                             .desired_width(200.0),
                     );
-                    if crate::widgets::icons::icon_button(
-                        ui,
-                        &crate::widgets::icons::TRASH,
-                        tr(i18n::DELETE),
-                    )
-                    .clicked()
-                    {
+                    if icons::icon_button(ui, &icons::TRASH, tr(i18n::DELETE)).clicked() {
                         remove = Some(i);
                     }
                 });
@@ -530,7 +524,7 @@ fn body(ui: &mut Ui, key: u64, r: &mut Request, cx: &EditCx<'_>, acts: &mut Vec<
             if let Some(i) = remove {
                 files.remove(i);
             }
-            if ui.button(format!("+ {}", tr(i18n::PICK_FILE))).clicked() {
+            if controls::icon_text_button(ui, &icons::PLUS, tr(i18n::PICK_FILE), false).clicked() {
                 acts.push(Act::PickFile(None));
             }
         }
@@ -598,12 +592,12 @@ fn settings(ui: &mut Ui, r: &mut Request) {
         .spacing([16.0, 10.0])
         .show(ui, |ui| {
             ui.label(tr(i18n::ENCODE_URL));
-            ui.checkbox(&mut s.encode_url, tr(i18n::ENCODE_URL_HELP));
+            controls::check(ui, &mut s.encode_url, tr(i18n::ENCODE_URL_HELP));
             ui.end_row();
             ui.label(tr(i18n::TIMEOUT));
             ui.horizontal(|ui| {
                 let mut inherit = matches!(s.timeout, Setting::Inherit);
-                if ui.checkbox(&mut inherit, tr(i18n::USE_DEFAULT)).changed() {
+                if controls::check(ui, &mut inherit, tr(i18n::USE_DEFAULT)).changed() {
                     s.timeout = if inherit {
                         Setting::Inherit
                     } else {
@@ -622,7 +616,7 @@ fn settings(ui: &mut Ui, r: &mut Request) {
             ui.end_row();
             ui.label(tr(i18n::REDIRECTS));
             ui.horizontal(|ui| {
-                ui.checkbox(&mut s.follow_redirects, tr(i18n::FOLLOW_REDIRECTS));
+                controls::check(ui, &mut s.follow_redirects, tr(i18n::FOLLOW_REDIRECTS));
                 ui.add_enabled(
                     s.follow_redirects,
                     egui::DragValue::new(&mut s.max_redirects)
@@ -632,7 +626,7 @@ fn settings(ui: &mut Ui, r: &mut Request) {
             });
             ui.end_row();
             ui.label("");
-            ui.checkbox(&mut s.forward_auth, tr(i18n::FORWARD_AUTH));
+            controls::check(ui, &mut s.forward_auth, tr(i18n::FORWARD_AUTH));
             ui.end_row();
             ui.label(tr(i18n::OMIT_HEADERS));
             let mut text = s.omit_headers.join(", ");
