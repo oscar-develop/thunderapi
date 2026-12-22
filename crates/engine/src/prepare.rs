@@ -7,6 +7,7 @@
 //! [`finish`] replaces them, adds the path parameters, the authentication and the body, and gives
 //! the [`Outgoing`] request.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -343,7 +344,7 @@ pub fn finish(
     if url.is_empty() {
         return Err(PrepareError::EmptyUrl);
     }
-    if !url.contains("://") {
+    if !has_scheme(&url) {
         url = format!("http://{url}");
     }
     let path_params: Vec<(String, String)> = draft
@@ -381,13 +382,94 @@ pub fn finish(
         follow_redirects: draft.follow_redirects,
         max_redirects: draft.max_redirects,
         forward_auth: draft.forward_auth,
+        credentials: Vec::new(),
     };
+    let before = out.headers.clone();
     let auth = interpolate_auth(&draft.auth, vars);
     let followup = auth::apply(&auth, &mut out)?;
+    out.credentials = out
+        .headers
+        .iter()
+        .filter(|h| !before.contains(h))
+        .map(|(k, _)| k.clone())
+        .collect();
     for name in &draft.omit_headers {
         out.headers.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
     }
     Ok((out, followup))
+}
+
+/// The variables of a request that have no value, wherever they are: the URL, the headers, the
+/// path parameters, the body and the authentication. Questions (`{{?Name}}`) included.
+pub fn missing(draft: &Draft, vars: &Vars) -> BTreeSet<String> {
+    let mut missing = BTreeSet::new();
+    let mut look = |text: &str| {
+        if text.contains("{{") {
+            let _ = vars.interpolate_with(text, &mut missing);
+        }
+    };
+    look(&draft.url);
+    for (k, v) in draft.headers.iter().chain(&draft.path_params) {
+        look(k);
+        look(v);
+    }
+    match &draft.body {
+        DraftBody::None => {}
+        DraftBody::Raw { text, .. } => look(text),
+        DraftBody::Form { fields } => fields.iter().for_each(|(k, v)| {
+            look(k);
+            look(v);
+        }),
+        DraftBody::Multipart { fields } => fields.iter().for_each(|f| {
+            look(&f.name);
+            look(&f.value);
+        }),
+        DraftBody::File { path, .. } => look(path),
+        DraftBody::Graphql { query, variables } => {
+            look(query);
+            look(variables);
+        }
+    }
+    if let Auth::Mode(map) = &draft.auth {
+        map.values().for_each(|v| look_value(v, &mut look));
+    }
+    // A body may have braces that are not a variable's.
+    missing.retain(|n| {
+        n.starts_with('?')
+            || n.chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '$' | ' '))
+    });
+    missing
+}
+
+fn look_value(v: &Value, look: &mut dyn FnMut(&str)) {
+    match v {
+        Value::Str(s) => look(s),
+        Value::Seq(list) => list.iter().for_each(|x| look_value(x, look)),
+        Value::Map(map) => map.values().for_each(|x| look_value(x, look)),
+        _ => {}
+    }
+}
+
+/// What has to be asked before sending: the texts of the `{{?Question}}` variables without an
+/// answer.
+pub fn questions(plan: &Plan, vars: &Vars) -> Vec<String> {
+    let mut vars = vars.clone();
+    plan.fill_vars(&mut vars);
+    missing(&draft(plan), &vars)
+        .into_iter()
+        .filter_map(|n| n.strip_prefix('?').map(|q| q.trim().to_owned()))
+        .collect()
+}
+
+/// `http://…`, and not a `://` further on, inside the query.
+pub fn has_scheme(url: &str) -> bool {
+    url.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
 }
 
 /// The authentication with its variables replaced, field by field.
@@ -421,7 +503,7 @@ pub fn fill_path(url: &str, params: &[(String, String)], encode: bool) -> String
     if params.is_empty() {
         return url.to_owned();
     }
-    let (head, rest) = match url.find("://") {
+    let (head, rest) = match url.find("://").filter(|_| has_scheme(url)) {
         Some(p) => {
             let after = &url[p + 3..];
             match after.find('/') {
@@ -627,6 +709,13 @@ mod tests {
         );
         let p = plan_with(r, layers[..2].to_vec());
         assert_eq!(p.auth(), (bearer("c"), AuthSource::Collection));
+    }
+
+    #[test]
+    fn a_url_inside_the_query_is_not_the_scheme() {
+        assert!(has_scheme("https://a.test"));
+        assert!(!has_scheme("a.test/go?to=https://b.test"));
+        assert!(!has_scheme("localhost:8080"));
     }
 
     #[test]

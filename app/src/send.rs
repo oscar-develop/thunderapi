@@ -9,10 +9,11 @@ use std::time::Duration;
 use serde_json::Value as Json;
 use thunderapi_collection::Environment;
 use thunderapi_collection::tree::Collection;
+use thunderapi_collection::yaml::Value;
 use thunderapi_compare::Side;
 use thunderapi_core::settings::Settings;
-use thunderapi_engine::exec::{Context, Outcome};
-use thunderapi_engine::http::{self, Clients, Jar, OutBody, Outgoing};
+use thunderapi_engine::exec::{CertRule, Context, Outcome};
+use thunderapi_engine::http::{self, ClientCert, Clients, Jar, OutBody, Outgoing};
 use thunderapi_engine::oauth2::{Browser, Tokens};
 use thunderapi_engine::script::{self, VarChange};
 use thunderapi_engine::vars::Vars;
@@ -24,8 +25,11 @@ pub struct Session {
     pub tokens: Tokens,
     /// Variables set by scripts and response variables; they last until the collection closes.
     pub runtime: Vec<(String, Json)>,
-    /// `bru.setGlobalEnvVar`: kept in memory for the session.
+    /// `bru.setGlobalEnvVar`: kept in memory for the session, over the ones of the settings.
     pub globals: Vec<(String, String)>,
+    /// `bru.setEnvVar` without `persist`, by environment: each keeps its own, so a token of one
+    /// never goes to the servers of another. `None`, deleted.
+    pub overrides: HashMap<String, BTreeMap<String, Option<String>>>,
 }
 
 impl Default for Session {
@@ -35,6 +39,7 @@ impl Default for Session {
             tokens: thunderapi_engine::oauth2::new_tokens(),
             runtime: Vec::new(),
             globals: Vec::new(),
+            overrides: HashMap::new(),
         }
     }
 }
@@ -68,6 +73,8 @@ pub fn context(
     Context {
         clients: Arc::clone(&shared.clients),
         client_config,
+        certificates: certificates(settings, collection),
+        live: None,
         jar: settings.store_cookies.then(|| Arc::clone(&session.jar)),
         tokens: Arc::clone(&session.tokens),
         browser: Arc::clone(&shared.browser),
@@ -93,6 +100,82 @@ pub fn context(
     }
 }
 
+/// Client certificates: the settings' first, then the ones the collection brings.
+fn certificates(settings: &Settings, collection: &Collection) -> Vec<CertRule> {
+    let own = settings
+        .client_certs
+        .iter()
+        .filter(|c| !c.host.trim().is_empty() && !c.cert.trim().is_empty())
+        .map(|c| CertRule {
+            host: c.host.clone(),
+            cert: ClientCert::Pem {
+                cert: c.cert.trim().into(),
+                // Both may be in the same file.
+                key: if c.key.trim().is_empty() {
+                    c.cert.trim().into()
+                } else {
+                    c.key.trim().into()
+                },
+            },
+        });
+    let of_collection = collection
+        .info
+        .client_certificates
+        .iter()
+        .cloned()
+        .map(Value::Map)
+        .filter(|c| !c.flag("disabled") && !c.text("domain").is_empty())
+        .filter_map(|c| {
+            let path = |key: &str| collection.root.join(c.text(key));
+            let cert = match c.text("type").as_str() {
+                "pem" => ClientCert::Pem {
+                    cert: path("certificateFilePath"),
+                    key: path("privateKeyFilePath"),
+                },
+                "pkcs12" => ClientCert::Pkcs12 {
+                    file: path("pkcs12FilePath"),
+                    passphrase: c.text("passphrase"),
+                },
+                _ => return None,
+            };
+            Some(CertRule {
+                host: c.text("domain"),
+                cert,
+            })
+        });
+    own.chain(of_collection).collect()
+}
+
+/// An environment and the ones it extends, the farthest first.
+pub fn chain<'a>(collection: &'a Collection, environment: &'a Environment) -> Vec<&'a Environment> {
+    let mut out = vec![environment];
+    while let Some(base) = out
+        .last()
+        .filter(|e| !e.extends.is_empty())
+        .and_then(|e| collection.environment(&e.extends))
+    {
+        // Two that extend each other end here.
+        if out.iter().any(|e| e.name == base.name) {
+            break;
+        }
+        out.push(base);
+    }
+    out.reverse();
+    out
+}
+
+/// The global variables: the settings', with what scripts changed in this session.
+fn globals(settings: &Settings, session: &Session) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = settings
+        .globals
+        .iter()
+        .filter(|g| g.enabled && !g.name.trim().is_empty())
+        .map(|g| (g.name.trim().to_owned(), g.value.clone()))
+        .collect();
+    out.extend(session.globals.iter().cloned());
+    out
+}
+
 /// The variables of a run: the session's, the environment's (with the secrets from the
 /// keyring) and the collection's `.env`.
 pub fn vars(
@@ -100,23 +183,26 @@ pub fn vars(
     environment: Option<&Environment>,
     secrets: &HashMap<String, String>,
     session: &Session,
+    settings: &Settings,
 ) -> Vars {
     let mut env = Vec::new();
     let mut name = String::new();
     if let Some(e) = environment {
         name.clone_from(&e.name);
-        // An environment that extends another one takes its variables first.
-        if !e.extends.is_empty()
-            && let Some(base) = collection.environment(&e.extends)
-        {
-            env.extend(env_values(base, secrets));
+        for e in chain(collection, e) {
+            env.extend(env_values(e, secrets));
         }
-        env.extend(env_values(e, secrets));
+    }
+    for (var, value) in session.overrides.get(&name).into_iter().flatten() {
+        env.retain(|(k, _)| k != var);
+        if let Some(value) = value {
+            env.push((var.clone(), value.clone()));
+        }
     }
     Vars {
         runtime: session.runtime.clone(),
         environment: env,
-        global: session.globals.clone(),
+        global: globals(settings, session),
         dotenv: collection.dotenv.clone(),
         environment_name: name,
         ..Vars::default()
@@ -151,42 +237,46 @@ fn env_values(e: &Environment, secrets: &HashMap<String, String>) -> Vec<(String
         .collect()
 }
 
-/// Applies `bru.setEnvVar` changes to an environment. Returns whether something is to be
-/// written to its file (`persist`), and the secrets that changed.
+/// Applies the `bru.setEnvVar` changes asked to persist to an environment; the rest go to
+/// `overrides`, in memory. Returns whether its file changes, and the secrets that did.
 pub fn apply_env_changes(
     env: &mut Environment,
     changes: &BTreeMap<String, VarChange>,
     secrets: &mut HashMap<String, String>,
+    overrides: &mut BTreeMap<String, Option<String>>,
 ) -> (bool, Vec<(String, Option<String>)>) {
-    let mut persist = false;
+    let mut write = false;
     let mut changed_secrets = Vec::new();
     for (name, change) in changes {
-        let at = env.variables.iter().position(|v| &v.name == name);
-        if change.deleted {
-            if let Some(i) = at {
-                env.variables.remove(i);
-                persist |= change.persist;
-            }
+        let value = (!change.deleted).then(|| change.value.clone().unwrap_or_default());
+        if !change.persist {
+            overrides.insert(name.clone(), value);
             continue;
         }
-        let value = change.value.clone().unwrap_or_default();
-        match at {
-            Some(i) if env.variables[i].secret => {
+        overrides.remove(name);
+        let at = env.variables.iter().position(|v| &v.name == name);
+        match (at, value) {
+            (Some(i), None) => {
+                env.variables.remove(i);
+                write = true;
+            }
+            (None, None) => {}
+            (Some(i), Some(value)) if env.variables[i].secret => {
                 secrets.insert(local_key(&env.name, name), value.clone());
                 changed_secrets.push((name.clone(), Some(value)));
             }
-            Some(i) => {
+            (Some(i), Some(value)) => {
                 env.variables[i].value = value;
-                persist |= change.persist;
+                write = true;
             }
-            None => {
+            (None, Some(value)) => {
                 env.variables
                     .push(thunderapi_collection::Variable::new(name.clone(), value));
-                persist |= change.persist;
+                write = true;
             }
         }
     }
-    (persist, changed_secrets)
+    (write, changed_secrets)
 }
 
 pub fn apply_globals(globals: &mut Vec<(String, String)>, changes: &BTreeMap<String, VarChange>) {
@@ -271,12 +361,49 @@ mod tests {
         changes.insert("token".to_owned(), set("s3cret", true));
         changes.insert("new".to_owned(), set("x", false));
         let mut secrets = HashMap::new();
-        let (persist, changed) = apply_env_changes(&mut env, &changes, &mut secrets);
-        assert!(persist);
+        let mut overrides = BTreeMap::new();
+        let (write, changed) = apply_env_changes(&mut env, &changes, &mut secrets, &mut overrides);
+        assert!(write);
         assert_eq!(changed, [("token".to_owned(), Some("s3cret".to_owned()))]);
         assert_eq!(env.variables[0].value, "b");
         assert_eq!(env.variables[1].value, "");
-        assert_eq!(env.variables[2].name, "new");
+        // Not asked to persist: in memory, never in what is written.
+        assert_eq!(env.variables.len(), 2);
+        assert_eq!(overrides["new"].as_deref(), Some("x"));
         assert_eq!(secrets[&local_key("Dev", "token")], "s3cret");
+    }
+
+    #[test]
+    fn what_a_script_sets_stays_in_its_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = thunderapi_collection::tree::create(dir.path(), "X").unwrap();
+        for (name, extends) in [("base", ""), ("dev", "base"), ("deep", "dev")] {
+            let env = Environment {
+                name: name.into(),
+                extends: extends.into(),
+                variables: vec![Variable::new(format!("in_{name}"), name)],
+                ..Environment::default()
+            };
+            c.save_environment("", env).unwrap();
+        }
+        let mut session = Session::default();
+        session
+            .overrides
+            .entry("dev".into())
+            .or_default()
+            .insert("token".into(), Some("of-dev".into()));
+        let settings = Settings {
+            globals: vec![thunderapi_core::settings::GlobalVar {
+                name: "g".into(),
+                value: "1".into(),
+                enabled: true,
+            }],
+            ..Settings::default()
+        };
+        let get = |env: &str| vars(&c, c.environment(env), &HashMap::new(), &session, &settings);
+        assert_eq!(get("dev").get("token").as_deref(), Some("of-dev"));
+        assert_eq!(get("deep").get("token"), None);
+        assert_eq!(get("deep").get("in_base").as_deref(), Some("base"));
+        assert_eq!(get("base").get("g").as_deref(), Some("1"));
     }
 }

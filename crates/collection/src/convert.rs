@@ -10,10 +10,19 @@ use crate::yaml::merge::{Obj, child, flag_opt, prune, put, seq_opt, text, text_o
 use crate::yaml::{Map, Value};
 
 const REQUEST_ORDER: &[&str] = &[
-    "info", "http", "graphql", "runtime", "settings", "examples", "docs", "app",
+    "info",
+    "http",
+    "graphql",
+    "websocket",
+    "runtime",
+    "settings",
+    "examples",
+    "docs",
+    "app",
 ];
 const INFO_ORDER: &[&str] = &["name", "type", "seq", "tags", "description"];
 const HTTP_ORDER: &[&str] = &["method", "url", "headers", "params", "body", "auth"];
+const WEBSOCKET_ORDER: &[&str] = &["url", "headers", "message", "auth"];
 const RUNTIME_ORDER: &[&str] = &["variables", "scripts", "assertions", "actions"];
 const SETTINGS_ORDER: &[&str] = &[
     "encodeUrl",
@@ -23,6 +32,7 @@ const SETTINGS_ORDER: &[&str] = &[
     "forwardAuthorizationHeader",
     "omitHeaders",
     "httpVersion",
+    "keepAliveInterval",
 ];
 const DEFAULTS_ORDER: &[&str] = &[
     "headers",
@@ -328,6 +338,11 @@ fn read_settings(v: Option<&Value>) -> RequestSettings {
     if let Some(b) = v.get("forwardAuthorizationHeader").and_then(Value::as_bool) {
         s.forward_auth = b;
     }
+    s.keep_alive = v
+        .get("keepAliveInterval")
+        .and_then(Value::as_f64)
+        .filter(|n| *n > 0.0)
+        .map_or(0, |n| n as u64);
     s.omit_headers = seq(v, "omitHeaders")
         .iter()
         .filter_map(Value::as_text)
@@ -368,13 +383,103 @@ pub fn item_type(doc: &Value) -> String {
     doc.get("info").map(|i| i.text("type")).unwrap_or_default()
 }
 
+/// One message (`type` and `data`) or a list of them with a title.
+fn read_messages(v: Option<&Value>) -> Vec<WsMessage> {
+    let read = |m: Option<&Value>| WsMessage {
+        kind: m
+            .map(|m| m.text("type"))
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "text".into()),
+        data: m.map(|m| m.text("data")).unwrap_or_default(),
+        ..WsMessage::default()
+    };
+    match v {
+        Some(Value::Seq(list)) => list
+            .iter()
+            .map(|m| WsMessage {
+                title: m.text("title"),
+                selected: m.flag("selected"),
+                ..read(m.get("message"))
+            })
+            .collect(),
+        Some(m @ Value::Map(_)) => vec![read(Some(m))],
+        _ => Vec::new(),
+    }
+}
+
+fn messages_yaml(list: &[WsMessage]) -> Option<Value> {
+    let message = |m: &WsMessage| {
+        Obj::new()
+            .set(
+                "type",
+                text(if m.kind.is_empty() { "text" } else { &m.kind }),
+            )
+            .set("data", text(&m.data))
+            .value()
+    };
+    match list {
+        [] => None,
+        [only] if only.title.trim().is_empty() => {
+            (!only.data.trim().is_empty()).then(|| message(only))
+        }
+        _ => Some(Value::Seq(
+            list.iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    let title = if m.title.trim().is_empty() {
+                        format!("message {}", i + 1)
+                    } else {
+                        m.title.clone()
+                    };
+                    Obj::new()
+                        .set("title", text(&title))
+                        .set("selected", Value::Bool(m.selected))
+                        .set("message", message(m))
+                        .value()
+                })
+                .collect(),
+        )),
+    }
+}
+
+/// A WebSocket request: it has no method, body nor query table, and settings of its own.
+fn write_websocket(doc: &mut Map, r: &Request) {
+    let section = child(doc, "websocket", REQUEST_ORDER);
+    put(section, "url", Some(text(&r.url)), WEBSOCKET_ORDER);
+    put(section, "headers", kv_list(&r.headers), WEBSOCKET_ORDER);
+    put(
+        section,
+        "message",
+        messages_yaml(&r.messages),
+        WEBSOCKET_ORDER,
+    );
+    put(section, "auth", auth_yaml(&r.auth), WEBSOCKET_ORDER);
+    let settings = child(doc, "settings", REQUEST_ORDER);
+    let timeout = match r.settings.timeout {
+        Setting::Inherit => 0,
+        Setting::Set(ms) => ms as i64,
+    };
+    put(
+        settings,
+        "timeout",
+        Some(Value::Int(timeout)),
+        SETTINGS_ORDER,
+    );
+    put(
+        settings,
+        "keepAliveInterval",
+        Some(Value::Int(r.settings.keep_alive as i64)),
+        SETTINGS_ORDER,
+    );
+}
+
 pub fn read_request(doc: &Value) -> Request {
     let empty = Value::map();
     let info = doc.get("info").unwrap_or(&empty);
-    let kind = if item_type(doc) == "graphql" {
-        RequestKind::Graphql
-    } else {
-        RequestKind::Http
+    let kind = match item_type(doc).as_str() {
+        "graphql" => RequestKind::Graphql,
+        "websocket" => RequestKind::Websocket,
+        _ => RequestKind::Http,
     };
     let section = doc.get(kind.key()).unwrap_or(&empty);
     let runtime = doc.get("runtime").unwrap_or(&empty);
@@ -387,6 +492,7 @@ pub fn read_request(doc: &Value) -> Request {
             }
         }
         RequestKind::Http => read_body(body_value(section)),
+        RequestKind::Websocket => Body::None,
     };
     let method = section.text("method");
     Request {
@@ -417,6 +523,7 @@ pub fn read_request(doc: &Value) -> Request {
         settings: read_settings(doc.get("settings")),
         docs: description(doc.get("docs")),
         examples: read_examples(seq(doc, "examples")),
+        messages: read_messages(section.get("message")),
     }
 }
 
@@ -788,13 +895,20 @@ pub fn write_request(r: &Request, original: Option<&Value>) -> Value {
     );
     put(info, "description", text_opt(&r.description), INFO_ORDER);
 
-    // The other kind's section, if the request changed kind.
-    let other = if r.kind == RequestKind::Http {
-        "graphql"
-    } else {
-        "http"
-    };
-    doc.shift_remove(other);
+    // The other kinds' sections, if the request changed kind.
+    for other in ["http", "graphql", "websocket"] {
+        if other != kind {
+            doc.shift_remove(other);
+        }
+    }
+    if r.kind == RequestKind::Websocket {
+        write_websocket(&mut doc, r);
+        let runtime = child(&mut doc, "runtime", REQUEST_ORDER);
+        put(runtime, "variables", variables_yaml(&r.vars), RUNTIME_ORDER);
+        prune(&mut doc, "runtime");
+        put(&mut doc, "docs", text_opt(&r.docs), REQUEST_ORDER);
+        return Value::Map(doc);
+    }
     let section = child(&mut doc, kind, REQUEST_ORDER);
     let default_method = if r.kind == RequestKind::Graphql {
         "POST"

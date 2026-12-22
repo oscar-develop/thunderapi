@@ -47,7 +47,7 @@ privacy, 10 seconds by default) and limits on loops and recursion.
 |---|---|
 | `bru.getVar`, `setVar`, `hasVar`, `deleteVar`, `deleteAllVars`, `getAllVars` (runtime variables) | Yes |
 | `bru.getEnvVar`, `setEnvVar`, `hasEnvVar`, `deleteEnvVar`, `getAllEnvVars`, `getEnvName` | Yes. Changes to environment variables are saved to the environment, secrets to the keyring |
-| `bru.getGlobalEnvVar`, `setGlobalEnvVar`, `deleteGlobalEnvVar` | Yes (kept in memory for now) |
+| `bru.getGlobalEnvVar`, `setGlobalEnvVar`, `deleteGlobalEnvVar` | Yes. Changes last until ThunderAPI closes; the values in Settings stay as they are |
 | `bru.getRequestVar`, `getFolderVar`, `getCollectionVar`, `getCollectionName` | Yes |
 | `bru.getProcessEnv(name)`, `process.env.NAME` (from the collection's `.env`) | Yes |
 | `bru.interpolate(text)` | Yes |

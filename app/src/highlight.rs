@@ -157,9 +157,73 @@ pub fn lines<'a>(path: &str, lines: impl IntoIterator<Item = &'a str>) -> Option
     Some(out)
 }
 
+/// The pieces of a line of JSON with a colour, without a grammar: for bodies too big for one. A
+/// line may be a piece cut from a longer one.
+pub fn json_line(line: &str) -> Vec<(std::ops::Range<usize>, Tok)> {
+    let bytes = line.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let start = i;
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+                i = (i + 1).min(bytes.len());
+                while !line.is_char_boundary(i) {
+                    i += 1;
+                }
+                let key = line[i..].trim_start().starts_with(':');
+                out.push((start..i, if key { Tok::Type } else { Tok::String }));
+            }
+            b'-' | b'0'..=b'9' => {
+                while i < bytes.len()
+                    && matches!(bytes[i], b'-' | b'+' | b'.' | b'0'..=b'9' | b'e' | b'E')
+                {
+                    i += 1;
+                }
+                out.push((start..i, Tok::Number));
+            }
+            b if b.is_ascii_alphabetic() => {
+                while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                if matches!(&line[start..i], "true" | "false" | "null") {
+                    out.push((start..i, Tok::Constant));
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_by_hand() {
+        let line = r#"  "a\"b": [-1.5e3, true, "ñ"], x"#;
+        let found: Vec<(&str, Tok)> = json_line(line)
+            .into_iter()
+            .map(|(r, tok)| (&line[r], tok))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (r#""a\"b""#, Tok::Type),
+                ("-1.5e3", Tok::Number),
+                ("true", Tok::Constant),
+                ("\"ñ\"", Tok::String),
+            ]
+        );
+        // Cut in the middle of a text.
+        assert_eq!(json_line("\"ab\\").len(), 1);
+        assert_eq!(json_line("\"ab\\ñ").len(), 1);
+    }
 
     #[test]
     fn rust_keywords_strings_and_comments() {

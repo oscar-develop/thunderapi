@@ -7,3 +7,5 @@ variables:
     value: postman
   - name: password
     value: password
+  - name: basicAuthPath
+    value: /basic-auth

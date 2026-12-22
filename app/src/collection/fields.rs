@@ -1,7 +1,8 @@
 //! The editing pieces shared by requests, folders and the collection: tables of names and
 //! values, text with `{{variables}}` in colour, the code editor and the authentication form.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use eframe::egui::{
@@ -20,18 +21,8 @@ use crate::widgets::choice::Choice;
 use crate::widgets::controls;
 use crate::widgets::icons::{self, icon_button};
 
-/// The variables that exist where the text is used, to paint `{{name}}` green or red.
-#[derive(Clone, Debug, Default)]
-pub struct Names {
-    pub known: HashSet<String>,
-}
-
-impl Names {
-    pub fn knows(&self, name: &str) -> bool {
-        let name = name.trim();
-        name.starts_with('$') || name.starts_with("process.env.") || self.known.contains(name)
-    }
-}
+use super::complete;
+pub use super::complete::Names;
 
 /// Paints `{{name}}` in a line of text.
 fn var_job(text: &str, names: &Names, p: &Palette, font: FontId, wrap: f32) -> LayoutJob {
@@ -67,14 +58,19 @@ pub fn var_line(ui: &mut Ui, text: &mut String, names: &Names, hint: &str, width
         let job = var_job(buf.as_str(), names, p, font.clone(), f32::INFINITY);
         ui.fonts_mut(|f| f.layout_job(job))
     };
-    ui.add(
-        TextEdit::singleline(text)
-            .font(theme::mono())
-            .align(eframe::egui::Align2::LEFT_CENTER)
+    let id = complete::next_id(ui);
+    let (output, changed) = complete::show(ui, id, text, Some(names), |ui, text| {
+        complete::line(text, id)
             .hint_text(hint)
             .desired_width(width)
-            .layouter(&mut layouter),
-    )
+            .layouter(&mut layouter)
+            .show(ui)
+    });
+    let mut response = output.response.response;
+    if changed {
+        response.mark_changed();
+    }
+    response
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -124,7 +120,12 @@ fn spans(text: &str, lang: Lang) -> Option<Arc<Vec<highlight::LineSpans>>> {
     if lines.len() > highlight::MAX_LINES {
         return None;
     }
-    let computed = Arc::new(highlight::lines(file, lines)?);
+    let computed = Arc::new(if lang == Lang::Json {
+        // The same colours as in the answers; and the grammar takes keys for text.
+        lines.into_iter().map(highlight::json_line).collect()
+    } else {
+        highlight::lines(file, lines)?
+    });
     SPANS.with(|s| {
         let mut s = s.borrow_mut();
         if s.len() > 64 {
@@ -222,40 +223,203 @@ pub fn code(
         let job = code_job(buf.as_str(), lang, names, p, wrap);
         ui.fonts_mut(|f| f.layout_job(job))
     };
-    let edit = TextEdit::multiline(text)
-        .id_salt(salt)
-        .font(theme::mono())
-        .code_editor()
-        .desired_rows(rows)
-        .desired_width(f32::INFINITY)
-        .lock_focus(true)
-        .layouter(&mut layouter);
-    ui.add(edit).changed()
+    let id = ui.make_persistent_id(salt);
+    let (_, changed) = complete::show(ui, id, text, names, |ui, text| {
+        TextEdit::multiline(text)
+            .id(id)
+            .font(theme::mono())
+            .code_editor()
+            .desired_rows(rows)
+            .desired_width(f32::INFINITY)
+            .lock_focus(true)
+            .layouter(&mut layouter)
+            .show(ui)
+    });
+    changed
+}
+
+/// What was searched in a text shown: where it is, which one is in turn and whether to go there.
+#[derive(Clone, Copy, Default)]
+pub struct Found<'a> {
+    pub hits: &'a [Range<usize>],
+    pub current: usize,
+    pub jump: bool,
+}
+
+/// Puts a background under the hits. `at` is where the text of the job starts in the searched
+/// one.
+fn mark(job: &mut LayoutJob, found: &Found<'_>, at: usize, p: &Palette) {
+    let end = at + job.text.len();
+    let first = found.hits.partition_point(|h| h.end <= at);
+    let inside: Vec<(Range<usize>, bool)> = found.hits[first..]
+        .iter()
+        .enumerate()
+        .take_while(|(_, h)| h.start < end)
+        .map(|(i, h)| {
+            let range = h.start.max(at) - at..h.end.min(end) - at;
+            (range, first + i == found.current)
+        })
+        .collect();
+    if inside.is_empty() {
+        return;
+    }
+    let mut sections = Vec::with_capacity(job.sections.len() + inside.len() * 2);
+    let mut next = 0;
+    for section in std::mem::take(&mut job.sections) {
+        let mut from: usize = section.byte_range.start.0;
+        let to: usize = section.byte_range.end.0;
+        let mut leading = section.leading_space;
+        let mut push = |range: Range<usize>, current: Option<bool>| {
+            if range.is_empty() {
+                return;
+            }
+            let mut piece = section.clone();
+            piece.leading_space = std::mem::take(&mut leading);
+            piece.byte_range = range.start.into()..range.end.into();
+            if let Some(current) = current {
+                let (color, strength) = if current {
+                    (p.accent, 0.75)
+                } else {
+                    (p.number, 0.35)
+                };
+                piece.format.background = color.gamma_multiply(strength);
+                if current {
+                    piece.format.color = p.on_accent;
+                }
+            }
+            sections.push(piece);
+        };
+        while next < inside.len() && from < to {
+            let (hit, current) = &inside[next];
+            if hit.start >= to {
+                break;
+            }
+            push(from..hit.start.max(from), None);
+            push(hit.start.max(from)..hit.end.min(to), Some(*current));
+            from = hit.end.min(to).max(from);
+            if hit.end > to {
+                break;
+            }
+            next += 1;
+        }
+        push(from..to, None);
+    }
+    job.sections = sections;
 }
 
 /// Read-only text with colours, selectable.
 pub fn code_view(ui: &mut Ui, salt: &str, text: &str, lang: Lang, wrap: bool) {
+    searched_view(ui, salt, text, lang, wrap, &Found::default());
+}
+
+/// Like [`code_view`], with what was searched in it marked.
+pub fn searched_view(
+    ui: &mut Ui,
+    salt: &str,
+    text: &str,
+    lang: Lang,
+    wrap: bool,
+    found: &Found<'_>,
+) {
     let p = palette(ui);
     let mut layouter = |ui: &Ui, buf: &dyn TextBuffer, width: f32| -> Arc<Galley> {
-        let job = code_job(
+        let mut job = code_job(
             buf.as_str(),
             lang,
             None,
             p,
             if wrap { width } else { f32::INFINITY },
         );
+        mark(&mut job, found, 0, p);
         ui.fonts_mut(|f| f.layout_job(job))
     };
     let mut shown = text;
-    ui.add(
-        TextEdit::multiline(&mut shown)
-            .id_salt(salt)
-            .font(theme::mono())
-            .code_editor()
-            .desired_width(f32::INFINITY)
-            .frame(egui::Frame::NONE)
-            .layouter(&mut layouter),
-    );
+    let output = TextEdit::multiline(&mut shown)
+        .id_salt(salt)
+        .font(theme::mono())
+        .code_editor()
+        .desired_width(f32::INFINITY)
+        .frame(egui::Frame::NONE)
+        .layouter(&mut layouter)
+        .show(ui);
+    if found.jump
+        && let Some(hit) = found.hits.get(found.current)
+    {
+        let chars = text[..hit.start].chars().count();
+        let at = output
+            .galley
+            .pos_from_cursor(egui::text::CCursor::new(chars));
+        let at = at.translate(output.galley_pos.to_vec2());
+        ui.scroll_to_rect(at.expand2(egui::vec2(60.0, 0.0)), Some(egui::Align::Center));
+    }
+}
+
+/// A long text as lines, for [`big_view`]. Very long ones are cut in pieces: a body without line
+/// breaks is a single line of megabytes.
+pub fn split_lines(text: &str) -> Vec<Range<usize>> {
+    const LONGEST: usize = 2000;
+    let mut out = Vec::new();
+    let mut start = 0;
+    for line in text.split('\n') {
+        let end = start + line.len();
+        let mut from = start;
+        while end - from > LONGEST {
+            let mut to = from + LONGEST;
+            while !text.is_char_boundary(to) {
+                to -= 1;
+            }
+            out.push(from..to);
+            from = to;
+        }
+        out.push(from..end);
+        start = end + 1;
+    }
+    out
+}
+
+/// A text of any size: only the lines in sight are laid out. Long lines are not wrapped.
+pub fn big_view(
+    ui: &mut Ui,
+    salt: &str,
+    text: &str,
+    lines: &[Range<usize>],
+    lang: Lang,
+    found: &Found<'_>,
+) {
+    let p = palette(ui);
+    let font = theme::mono();
+    let height = ui.fonts_mut(|f| f.row_height(&font));
+    let mut area = egui::ScrollArea::both()
+        .id_salt(salt)
+        .auto_shrink([false, false]);
+    if found.jump
+        && let Some(hit) = found.hits.get(found.current)
+    {
+        let line = lines.partition_point(|l| l.end < hit.start);
+        let middle = ui.available_height() / 2.0;
+        area = area.vertical_scroll_offset((line as f32 * height - middle).max(0.0));
+    }
+    ui.spacing_mut().item_spacing.y = 0.0;
+    area.show_rows(ui, height, lines.len(), |ui, rows| {
+        for range in &lines[rows] {
+            let line = text[range.clone()].trim_end_matches('\r');
+            let mut job = LayoutJob::default();
+            job.wrap.max_width = f32::INFINITY;
+            let mut at = 0;
+            if lang == Lang::Json {
+                for (piece, tok) in highlight::json_line(line) {
+                    let gap = &line[at..piece.start];
+                    job.append(gap, 0.0, TextFormat::simple(font.clone(), p.ink));
+                    at = piece.end;
+                    let color = tok_color(p, tok);
+                    job.append(&line[piece], 0.0, TextFormat::simple(font.clone(), color));
+                }
+            }
+            job.append(&line[at..], 0.0, TextFormat::simple(font.clone(), p.ink));
+            mark(&mut job, found, range.start, p);
+            ui.add(egui::Label::new(job).extend());
+        }
+    });
 }
 
 /// What a table row action asks for.
@@ -291,17 +455,150 @@ fn add_button(ui: &mut Ui, label: &str) -> bool {
     controls::icon_text_button(ui, &icons::PLUS, label, false).clicked()
 }
 
+/// A row as it is written in the text of a table: on or off, name and value.
+type Line = (bool, String, String);
+
+fn to_text(rows: &[Line]) -> String {
+    rows.iter()
+        .filter(|(_, name, value)| !(name.is_empty() && value.is_empty()))
+        .map(|(on, name, value)| {
+            let off = if *on { "" } else { "// " };
+            // A line is a row: a value of several goes on with its breaks written.
+            let value = value.replace('\\', "\\\\").replace('\n', "\\n");
+            format!("{off}{name}: {value}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn from_text(text: &str) -> Vec<Line> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|line| {
+            let (on, line) = match line.strip_prefix("//") {
+                Some(rest) => (false, rest.trim_start()),
+                None => (true, line),
+            };
+            // The first colon ends the name, but not one inside a `{{variable}}`.
+            let after_vars = line.rfind("}}").filter(|_| line.starts_with("{{"));
+            let from = after_vars.map_or(0, |_| line.find("}}").unwrap_or(0));
+            let (name, value) = match line[from..].find(':') {
+                Some(i) => (&line[..from + i], &line[from + i + 1..]),
+                None => (line, ""),
+            };
+            let mut plain = String::with_capacity(value.len());
+            let mut chars = value.trim().chars();
+            while let Some(c) = chars.next() {
+                match (c, c == '\\') {
+                    (_, true) => match chars.next() {
+                        Some('n') => plain.push('\n'),
+                        Some('\\') | None => plain.push('\\'),
+                        Some(other) => plain.extend(['\\', other]),
+                    },
+                    (c, false) => plain.push(c),
+                }
+            }
+            (on, name.trim().to_owned(), plain)
+        })
+        .collect()
+}
+
+/// The button that turns a table into text and back, and the text while it is on. `Some` while
+/// the table is not to be shown; inside, the rows if they were changed.
+fn as_text(
+    ui: &mut Ui,
+    salt: &str,
+    title: &str,
+    rows: impl FnOnce() -> Vec<Line>,
+) -> Option<Option<Vec<Line>>> {
+    let key = egui::Id::unique(("as-text", salt));
+    let mut buffer: Option<String> = ui.data(|d| d.get_temp(key));
+    let label = if buffer.is_some() {
+        tr(i18n::EDIT_AS_TABLE)
+    } else {
+        tr(i18n::EDIT_AS_TEXT)
+    };
+    let mut rows = Some(rows);
+    let clicked = ui
+        .horizontal(|ui| {
+            ui.label(RichText::new(title).font(theme::semibold(13.5)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add(controls::small_button(label))
+                    .on_hover_text(tr(i18n::EDIT_AS_TEXT_HELP))
+                    .clicked()
+            })
+            .inner
+        })
+        .inner;
+    if clicked {
+        buffer = match buffer {
+            Some(_) => None,
+            None => rows.take().map(|rows| to_text(&rows())),
+        };
+        ui.data_mut(|d| match &buffer {
+            Some(text) => drop(d.insert_temp(key, text.clone())),
+            None => d.remove::<String>(key),
+        });
+    }
+    let mut text = buffer?;
+    if let Some(rows) = rows {
+        // Changed somewhere else (the URL, the file): the text follows.
+        let now = rows();
+        if to_text(&now) != to_text(&from_text(&text)) {
+            text = to_text(&now);
+            ui.data_mut(|d| d.insert_temp(key, text.clone()));
+        }
+    }
+    let changed = ui
+        .add(
+            TextEdit::multiline(&mut text)
+                .id_salt((salt, "text"))
+                .font(theme::mono())
+                .desired_rows(12)
+                .desired_width(f32::INFINITY)
+                .hint_text("Accept: application/json\n// X-Debug: 1"),
+        )
+        .changed();
+    Some(changed.then(|| {
+        let lines = from_text(&text);
+        ui.data_mut(|d| d.insert_temp(key, text));
+        lines
+    }))
+}
+
 /// Headers, form fields and other name/value lists.
 pub fn key_values(
     ui: &mut Ui,
     salt: &str,
+    title: &str,
     rows: &mut Vec<KeyValue>,
     names: &Names,
     add: &str,
 ) -> bool {
+    let text = as_text(ui, salt, title, || {
+        rows.iter()
+            .map(|r| (r.enabled, r.name.clone(), r.value.clone()))
+            .collect()
+    });
+    if let Some(lines) = text {
+        let Some(lines) = lines else { return false };
+        let old = std::mem::take(rows);
+        rows.extend(lines.into_iter().map(|(enabled, name, value)| {
+            let same = old.iter().find(|r| r.name == name);
+            KeyValue {
+                enabled,
+                value,
+                ..same.cloned().unwrap_or_else(|| KeyValue::new(name, ""))
+            }
+        }));
+        return true;
+    }
     let mut changed = false;
     let mut delete = None;
-    header(ui, &[(tr(i18n::NAME), 0.35), (tr(i18n::VALUE), 0.65)]);
+    if !rows.is_empty() {
+        header(ui, &[(tr(i18n::NAME), 0.35), (tr(i18n::VALUE), 0.65)]);
+    }
     let width = ui.available_width() - 60.0;
     for (i, row) in rows.iter_mut().enumerate() {
         ui.push_id((salt, i), |ui| {
@@ -344,7 +641,9 @@ pub fn params(ui: &mut Ui, salt: &str, rows: &mut Vec<Param>, names: &Names) -> 
             ParamKind::Query => tr(i18n::QUERY_PARAMS),
             ParamKind::Path => tr(i18n::PATH_PARAMS),
         };
-        ui.label(RichText::new(title).font(theme::semibold(13.5)));
+        if kind == ParamKind::Path {
+            ui.label(RichText::new(title).font(theme::semibold(13.5)));
+        }
         if kind == ParamKind::Path && !rows.iter().any(|r| r.kind == ParamKind::Path) {
             ui.label(
                 RichText::new(tr(i18n::PATH_PARAMS_HELP))
@@ -353,7 +652,37 @@ pub fn params(ui: &mut Ui, salt: &str, rows: &mut Vec<Param>, names: &Names) -> 
             );
             continue;
         }
-        header(ui, &[(tr(i18n::NAME), 0.35), (tr(i18n::VALUE), 0.65)]);
+        if kind == ParamKind::Query {
+            let text = as_text(ui, salt, title, || {
+                rows.iter()
+                    .filter(|r| r.kind == kind)
+                    .map(|r| (r.enabled, r.name.clone(), r.value.clone()))
+                    .collect()
+            });
+            if let Some(lines) = text {
+                if let Some(lines) = lines {
+                    let old = std::mem::take(rows);
+                    rows.extend(lines.into_iter().map(|(enabled, name, value)| {
+                        let same = old.iter().find(|r| r.kind == kind && r.name == name);
+                        Param {
+                            enabled,
+                            value,
+                            ..same.cloned().unwrap_or_else(|| Param {
+                                name,
+                                ..Param::default()
+                            })
+                        }
+                    }));
+                    rows.extend(old.into_iter().filter(|r| r.kind != kind));
+                    changed = true;
+                }
+                ui.add_space(12.0);
+                continue;
+            }
+        }
+        if rows.iter().any(|r| r.kind == kind) {
+            header(ui, &[(tr(i18n::NAME), 0.35), (tr(i18n::VALUE), 0.65)]);
+        }
         let mut delete = None;
         for (i, row) in rows.iter_mut().enumerate().filter(|(_, r)| r.kind == kind) {
             ui.push_id((salt, i), |ui| {
@@ -947,7 +1276,7 @@ fn oauth2(
 ) -> bool {
     let p = palette(ui);
     let flow = auth.field("flow");
-    let mut changed = egui::Grid::new("oauth2-grid")
+    let changed = egui::Grid::new("oauth2-grid")
         .num_columns(2)
         .spacing([12.0, 8.0])
         .show(ui, |ui| {
@@ -1087,6 +1416,73 @@ fn oauth2(
         }
     });
     ui.label(RichText::new(tr(i18n::TOKEN_MEMORY)).small().color(p.muted));
-    changed |= false;
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_table_as_text_and_back() {
+        let rows = vec![
+            (true, "Accept".to_owned(), "a: b".to_owned()),
+            (false, "X-Off".to_owned(), String::new()),
+            (true, "{{name:x}}".to_owned(), "two\nlines \\n".to_owned()),
+        ];
+        let text = to_text(&rows);
+        assert_eq!(
+            text,
+            "Accept: a: b\n// X-Off: \n{{name:x}}: two\\nlines \\\\n"
+        );
+        assert_eq!(from_text(&text), rows);
+        assert_eq!(
+            from_text("\n  a \n"),
+            [(true, "a".to_owned(), String::new())]
+        );
+    }
+
+    #[test]
+    fn long_lines_are_cut_where_a_letter_ends() {
+        let text = format!("a\n{}\n", "ñ".repeat(1500));
+        let lines = split_lines(&text);
+        let pieces: Vec<&str> = lines.iter().map(|r| &text[r.clone()]).collect();
+        assert_eq!(pieces.len(), 4);
+        assert_eq!(pieces[0], "a");
+        assert_eq!(format!("{}{}", pieces[1], pieces[2]), "ñ".repeat(1500));
+        assert_eq!(pieces[3], "");
+    }
+
+    #[test]
+    fn hits_split_the_colours() {
+        let font = theme::mono();
+        let mut job = LayoutJob::default();
+        job.append("abc", 0.0, TextFormat::simple(font.clone(), Color32::RED));
+        job.append("def", 0.0, TextFormat::simple(font, Color32::BLUE));
+        let hits = [11..12, 12..14, 90..91];
+        let found = Found {
+            hits: &hits,
+            current: 1,
+            jump: false,
+        };
+        mark(&mut job, &found, 10, &theme::DARK);
+        let shown: Vec<(&str, bool)> = job
+            .sections
+            .iter()
+            .map(|s| {
+                let text = &job.text[s.byte_range.start.0..s.byte_range.end.0];
+                (text, s.format.background != Color32::TRANSPARENT)
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("a", false),
+                ("b", true),
+                ("c", true),
+                ("d", true),
+                ("ef", false)
+            ]
+        );
+    }
 }

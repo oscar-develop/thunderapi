@@ -111,7 +111,7 @@ impl Home {
         self.pick_import = Some(crate::system::pick_file(
             runtime,
             Arc::clone(waker),
-            &["json", "yaml", "yml", "har", "txt", "sh"],
+            &["json", "yaml", "yml", "har", "http", "rest", "txt", "sh"],
         ));
     }
 

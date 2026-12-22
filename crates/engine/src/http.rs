@@ -59,6 +59,9 @@ pub struct Outgoing {
     pub max_redirects: u32,
     /// Keep `Authorization` when a redirect goes to another host.
     pub forward_auth: bool,
+    /// Headers the authentication added (an API key, a signature): they stay with the server
+    /// they are for when `forward_auth` is off.
+    pub credentials: Vec<String>,
 }
 
 impl Outgoing {
@@ -99,6 +102,78 @@ pub struct Response {
     pub url: String,
     pub redirects: Vec<Redirect>,
     pub remote: Option<String>,
+    /// A stream (server-sent events) the user stopped: what had arrived is here.
+    pub stopped: bool,
+}
+
+/// The parts of a request seen while it is still being answered.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Progress {
+    /// `0` until the headers arrive.
+    pub status: u16,
+    pub status_text: String,
+    pub content_type: String,
+    pub received: usize,
+    /// From `Content-Length`, if the server says it.
+    pub total: Option<u64>,
+    /// The body so far, only for streams.
+    pub stream: Vec<u8>,
+}
+
+/// Shared with the window, which looks at it while the request runs.
+pub type Live = Arc<Mutex<Progress>>;
+
+/// Server-sent events and other bodies that have no end of their own.
+pub fn is_stream(content_type: &str) -> bool {
+    let ct = content_type.to_ascii_lowercase();
+    ["text/event-stream", "ndjson", "jsonl", "stream+json"]
+        .iter()
+        .any(|s| ct.contains(s))
+}
+
+/// One server-sent event.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SseEvent {
+    pub event: String,
+    pub id: String,
+    pub data: String,
+}
+
+/// The events of a `text/event-stream` body, in order. One not finished yet is left out unless
+/// `ended`.
+pub fn sse_events(text: &str, ended: bool) -> Vec<SseEvent> {
+    let mut out = Vec::new();
+    let mut current = SseEvent::default();
+    let mut any = false;
+    let mut data: Vec<&str> = Vec::new();
+    let text = text.trim_start_matches('\u{feff}');
+    for line in text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)) {
+        if line.is_empty() {
+            if any {
+                current.data = std::mem::take(&mut data).join("\n");
+                out.push(std::mem::take(&mut current));
+                any = false;
+            }
+            continue;
+        }
+        if line.starts_with(':') {
+            continue;
+        }
+        let (field, value) = line.split_once(':').unwrap_or((line, ""));
+        let value = value.strip_prefix(' ').unwrap_or(value);
+        match field {
+            "event" => value.clone_into(&mut current.event),
+            "id" => value.clone_into(&mut current.id),
+            "data" => data.push(value),
+            _ => continue,
+        }
+        any = true;
+    }
+    if any && ended {
+        current.data = data.join("\n");
+        out.push(current);
+    }
+    out
 }
 
 impl Response {
@@ -117,13 +192,61 @@ impl Response {
 
     /// The body as text, in the charset of `Content-Type` (UTF-8 by default).
     pub fn text(&self) -> String {
-        String::from_utf8_lossy(&self.body).into_owned()
+        decode(&self.body, &self.content_type())
     }
 
     /// The body as JSON, if it is.
     pub fn json(&self) -> Option<serde_json::Value> {
-        serde_json::from_slice(&self.body).ok()
+        serde_json::from_slice(&self.body)
+            .or_else(|_| serde_json::from_str(self.text().trim_start_matches('\u{feff}')))
+            .ok()
     }
+
+    /// Whether the body is something other than text (a picture, a PDF, a ZIP…).
+    pub fn is_binary(&self) -> bool {
+        let ct = self.content_type();
+        if ct.starts_with("text/") || ct.contains("charset") {
+            return false;
+        }
+        let head = &self.body[..self.body.len().min(4096)];
+        if head.starts_with(&[0xff, 0xfe]) || head.starts_with(&[0xfe, 0xff]) {
+            return false;
+        }
+        head.contains(&0)
+            || (std::str::from_utf8(head).is_err_and(|e| e.error_len().is_some())
+                && !["json", "xml", "javascript", "urlencoded"]
+                    .iter()
+                    .any(|t| ct.contains(t)))
+    }
+}
+
+/// Bytes as text: a byte order mark says the charset, then `Content-Type`, then UTF-8.
+fn decode(body: &[u8], content_type: &str) -> String {
+    let charset = content_type
+        .split(';')
+        .filter_map(|p| p.trim().strip_prefix("charset="))
+        .map(|c| c.trim_matches(['"', '\'', ' ']))
+        .next()
+        .and_then(|c| encoding_rs::Encoding::for_label(c.as_bytes()));
+    let encoding = charset.unwrap_or(encoding_rs::UTF_8);
+    encoding.decode(body).0.into_owned()
+}
+
+/// Parses the address of a request. A variable without a value in the host is named: the parser
+/// takes the braces and the failure would come later, saying nothing about the variable.
+fn parse_url(text: &str) -> Result<Url, HttpError> {
+    let host = text.split_once("://").map_or(text, |(_, rest)| rest);
+    let host = host.split(['/', '?', '#']).next().unwrap_or_default();
+    if let Some(name) = host
+        .split_once("{{")
+        .and_then(|(_, rest)| rest.split_once("}}"))
+        .map(|(name, _)| name.trim())
+    {
+        return Err(HttpError::Url(format!(
+            "the variable {name} has no value (is the right environment chosen?)"
+        )));
+    }
+    Url::parse(text).map_err(|e| HttpError::Url(format!("{text}: {e}")))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -164,6 +287,8 @@ pub struct ClientConfig {
     pub keep_default_ca: bool,
     /// A client certificate: PEM files of the certificate and the key, or a PKCS#12 file.
     pub client_cert: Option<ClientCert>,
+    /// Never HTTP/2: a WebSocket starts on an HTTP/1.1 connection.
+    pub http1_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -200,6 +325,9 @@ fn build(config: &ClientConfig) -> Result<reqwest::Client, HttpError> {
         .pool_idle_timeout(Duration::from_secs(90))
         .tls_danger_accept_invalid_certs(!config.verify_tls)
         .user_agent(concat!("ThunderAPI/", env!("CARGO_PKG_VERSION")));
+    if config.http1_only {
+        builder = builder.http1_only();
+    }
     if !config.proxy.trim().is_empty() {
         let mut proxy = reqwest::Proxy::all(config.proxy.trim())
             .map_err(|e| HttpError::Other(format!("proxy: {e}")))?;
@@ -275,7 +403,7 @@ impl Default for Limits {
     }
 }
 
-fn reason(status: u16) -> String {
+pub(crate) fn reason(status: u16) -> String {
     reqwest::StatusCode::from_u16(status)
         .ok()
         .and_then(|s| s.canonical_reason())
@@ -339,6 +467,60 @@ fn form(parts: &[Part]) -> Result<reqwest::multipart::Form, HttpError> {
     Ok(form)
 }
 
+/// The cookies kept for `url`, unless the request has its own.
+fn add_cookies(map: &mut HeaderMap, jar: Option<&Jar>, url: &Url) {
+    if let Some(jar) = jar
+        && !map.contains_key(reqwest::header::COOKIE)
+        && let Ok(store) = jar.lock()
+    {
+        let cookies: Vec<String> = store
+            .get_request_values(url)
+            .map(|(n, v)| format!("{n}={v}"))
+            .collect();
+        if !cookies.is_empty()
+            && let Ok(value) = HeaderValue::from_str(&cookies.join("; "))
+        {
+            map.insert(reqwest::header::COOKIE, value);
+        }
+    }
+}
+
+/// Headers as text; bytes that are not UTF-8 are replaced.
+pub(crate) fn header_list(map: &HeaderMap) -> Vec<(String, String)> {
+    map.iter()
+        .map(|(k, v)| {
+            (
+                k.as_str().to_owned(),
+                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+            )
+        })
+        .collect()
+}
+
+/// Sends a request that asks to change the protocol and gives the answer untouched.
+pub(crate) async fn upgrade(
+    client: &reqwest::Client,
+    out: &Outgoing,
+    jar: Option<&Jar>,
+) -> Result<reqwest::Response, HttpError> {
+    let url = parse_url(&out.url)?;
+    let mut map = header_map(&out.headers)?;
+    add_cookies(&mut map, jar, &url);
+    client
+        .get(url)
+        .headers(map)
+        .send()
+        .await
+        .map_err(|e| classify(&e, out.timeout))
+}
+
+/// Same scheme, host and port: credentials may follow a redirect there.
+fn same_origin(a: &Url, b: &Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str() == b.host_str()
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
 /// Sends the request, following redirects if asked, and reads the body up to the limit.
 pub async fn send(
     client: &reqwest::Client,
@@ -347,17 +529,51 @@ pub async fn send(
     limits: Limits,
     cancel: &CancellationToken,
 ) -> Result<Response, HttpError> {
+    send_live(client, out, jar, limits, cancel, None).await
+}
+
+/// [`send`], telling `live` how it goes. A stream that is cancelled gives what arrived, and the
+/// time limit stops counting for it once it starts.
+pub async fn send_live(
+    client: &reqwest::Client,
+    out: &Outgoing,
+    jar: Option<&Jar>,
+    limits: Limits,
+    cancel: &CancellationToken,
+    live: Option<&Live>,
+) -> Result<Response, HttpError> {
     let started = Instant::now();
-    let work = send_inner(client, out, jar, limits, started);
-    match out.timeout {
-        Some(limit) if !limit.is_zero() => tokio::select! {
-            r = tokio::time::timeout(limit, work) => r.unwrap_or(Err(HttpError::Timeout(limit.as_millis()))),
-            () = cancel.cancelled() => Err(HttpError::Cancelled),
-        },
-        _ => tokio::select! {
-            r = work => r,
-            () = cancel.cancelled() => Err(HttpError::Cancelled),
-        },
+    let deadline = out
+        .timeout
+        .filter(|t| !t.is_zero())
+        .map(|t| tokio::time::Instant::now() + t);
+    let stop = Stop {
+        cancel,
+        deadline,
+        limit: out.timeout.unwrap_or_default(),
+    };
+    send_inner(client, out, jar, limits, started, &stop, live).await
+}
+
+/// What ends a request before its time.
+struct Stop<'a> {
+    cancel: &'a CancellationToken,
+    deadline: Option<tokio::time::Instant>,
+    limit: Duration,
+}
+
+impl Stop<'_> {
+    async fn reached(&self) -> HttpError {
+        let time = async {
+            match self.deadline {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            () = time => HttpError::Timeout(self.limit.as_millis()),
+            () = self.cancel.cancelled() => HttpError::Cancelled,
+        }
     }
 }
 
@@ -367,8 +583,10 @@ async fn send_inner(
     jar: Option<&Jar>,
     limits: Limits,
     started: Instant,
+    stop: &Stop<'_>,
+    live: Option<&Live>,
 ) -> Result<Response, HttpError> {
-    let mut url = Url::parse(&out.url).map_err(|e| HttpError::Url(format!("{}: {e}", out.url)))?;
+    let mut url = parse_url(&out.url)?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(HttpError::Url(format!(
             "only http and https, not {}",
@@ -380,33 +598,20 @@ async fn send_inner(
     let mut headers = out.headers.clone();
     let mut body = out.body.clone();
     let mut redirects = Vec::new();
-    let first_host = url.host_str().map(str::to_owned);
+    let first = url.clone();
     loop {
         let mut map = header_map(&headers)?;
-        if let Some(jar) = jar
-            && !map.contains_key(reqwest::header::COOKIE)
-            && let Ok(store) = jar.lock()
-        {
-            let cookies: Vec<String> = store
-                .get_request_values(&url)
-                .map(|(n, v)| format!("{n}={v}"))
-                .collect();
-            if !cookies.is_empty()
-                && let Ok(value) = HeaderValue::from_str(&cookies.join("; "))
-            {
-                map.insert(reqwest::header::COOKIE, value);
-            }
-        }
+        add_cookies(&mut map, jar, &url);
         let mut request = client.request(method.clone(), url.clone()).headers(map);
         request = match &body {
             OutBody::Empty => request,
             OutBody::Bytes(b) => request.body(b.clone()),
             OutBody::Multipart(parts) => request.multipart(form(parts)?),
         };
-        let response = request
-            .send()
-            .await
-            .map_err(|e| classify(&e, out.timeout))?;
+        let response = tokio::select! {
+            r = request.send() => r.map_err(|e| classify(&e, out.timeout))?,
+            e = stop.reached() => return Err(e),
+        };
         let ttfb = started.elapsed();
         let status = response.status().as_u16();
         if let Some(jar) = jar
@@ -439,7 +644,7 @@ async fn send_inner(
                 to: next.to_string(),
             });
             // 303 always, and 301/302 after a POST, go on as GET without a body (as browsers).
-            if status == 303
+            if (status == 303 && method != reqwest::Method::HEAD)
                 || ((status == 301 || status == 302) && method == reqwest::Method::POST)
             {
                 method = reqwest::Method::GET;
@@ -449,10 +654,16 @@ async fn send_inner(
                         && !k.eq_ignore_ascii_case("content-length")
                 });
             }
-            if next.host_str().map(str::to_owned) != first_host && !out.forward_auth {
-                headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+            if !same_origin(&first, &next) {
+                if !out.forward_auth {
+                    headers.retain(|(k, _)| {
+                        !k.eq_ignore_ascii_case("authorization")
+                            && !out.credentials.iter().any(|c| c.eq_ignore_ascii_case(k))
+                    });
+                }
+                // Cookies written by hand belong to the server they were written for.
+                headers.retain(|(k, _)| !k.eq_ignore_ascii_case("cookie"));
             }
-            headers.retain(|(k, _)| !k.eq_ignore_ascii_case("cookie") || jar.is_none());
             url = next;
             continue;
         }
@@ -469,11 +680,52 @@ async fn send_inner(
             })
             .collect();
         let final_url = response.url().to_string();
+        let content_type = response_headers
+            .iter()
+            .find(|(k, _)| k == "content-type")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        let streaming = is_stream(&content_type);
+        if let Some(mut p) = live.and_then(|l| l.lock().ok()) {
+            *p = Progress {
+                status,
+                status_text: reason(status),
+                content_type,
+                received: 0,
+                total: response.content_length(),
+                stream: Vec::new(),
+            };
+        }
         let mut stream = response.bytes_stream();
         let mut data: Vec<u8> = Vec::new();
         let mut truncated = false;
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| classify(&e, out.timeout))?;
+        let mut stopped = false;
+        let only_cancel = Stop {
+            cancel: stop.cancel,
+            deadline: None,
+            limit: stop.limit,
+        };
+        let stop = if streaming { &only_cancel } else { stop };
+        loop {
+            let chunk = tokio::select! {
+                c = stream.next() => match c {
+                    Some(c) => c.map_err(|e| classify(&e, out.timeout))?,
+                    None => break,
+                },
+                e = stop.reached() => {
+                    if streaming {
+                        stopped = true;
+                        break;
+                    }
+                    return Err(e);
+                }
+            };
+            if let Some(mut p) = live.and_then(|l| l.lock().ok()) {
+                p.received += chunk.len();
+                if streaming && p.stream.len() < limits.max_body {
+                    p.stream.extend_from_slice(&chunk);
+                }
+            }
             let room = limits.max_body.saturating_sub(data.len());
             if chunk.len() > room {
                 data.extend_from_slice(&chunk[..room]);
@@ -494,6 +746,7 @@ async fn send_inner(
             url: final_url,
             redirects,
             remote,
+            stopped,
         });
     }
 }
@@ -553,6 +806,12 @@ pub fn response_cookies(response: &Response) -> Vec<(String, String, String)> {
         .collect()
 }
 
+pub fn remove_cookie(jar: &Jar, row: &CookieRow) {
+    if let Ok(mut store) = jar.lock() {
+        store.remove(&row.domain, &row.path, &row.name);
+    }
+}
+
 pub fn clear_cookies(jar: &Jar, domain: Option<&str>) {
     if let Ok(mut store) = jar.lock() {
         match domain {
@@ -582,6 +841,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_variable_without_value_in_the_host_is_named() {
+        let error = parse_url("http://{{baseUrl}}/get?a={{b}}").map_err(|e| e.to_string());
+        assert!(error.is_err_and(|e| e.contains("the variable baseUrl has no value")));
+        assert!(parse_url("https://example.com/{{id}}?q={{q}}").is_ok());
+    }
+
+    #[test]
     fn set_cookie_headers_are_split() {
         let r = Response {
             headers: vec![("Set-Cookie".into(), "sid=abc; Path=/; HttpOnly".into())],
@@ -591,6 +857,35 @@ mod tests {
             response_cookies(&r),
             [("sid".into(), "abc".into(), "Path=/; HttpOnly".into())]
         );
+    }
+
+    #[test]
+    fn text_follows_the_charset() {
+        let r = |ct: &str, body: &[u8]| Response {
+            headers: vec![("content-type".into(), ct.into())],
+            body: Bytes::copy_from_slice(body),
+            ..Response::default()
+        };
+        let latin = r("text/plain; charset=ISO-8859-1", b"ma\xf1ana");
+        assert_eq!(latin.text(), "mañana");
+        assert!(!latin.is_binary());
+        let bom = r("application/json", b"\xef\xbb\xbf{\"a\":1}");
+        assert_eq!(bom.json().unwrap()["a"], 1);
+        assert_eq!(r("text/plain", b"\xff\xfeh\0i\0").text(), "hi");
+        assert!(r("application/pdf", b"%PDF-1.4\n\0\x01").is_binary());
+        assert!(!r("application/octet-stream", b"plain text").is_binary());
+    }
+
+    #[test]
+    fn server_sent_events_are_split() {
+        let text =
+            ": hi\nevent: tick\nid: 1\ndata: a\ndata: b\n\ndata: {\"n\":2}\r\n\r\ndata: half";
+        let events = sse_events(text, false);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].event, "tick");
+        assert_eq!(events[0].data, "a\nb");
+        assert_eq!(events[1].data, "{\"n\":2}");
+        assert_eq!(sse_events(text, true).len(), 3);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! JSON paths, order of lists, case, number tolerance, spaces).
 
 use eframe::egui::{self, RichText, TextEdit, Ui};
+use thunderapi_collection::RequestKind;
 use thunderapi_collection::tree::Collection;
 use thunderapi_compare::capture::{Capture, Store};
 use thunderapi_compare::{BodyDiff, Comparison, Kind, LineTag, Rules, Side, compare};
@@ -151,6 +152,10 @@ impl ComparePage {
         let requests: Vec<(String, String)> = c
             .requests()
             .iter()
+            .filter(|n| {
+                n.request()
+                    .is_some_and(|r| r.kind != RequestKind::Websocket)
+            })
             .map(|n| (n.id.clone(), display_path(c, &n.id)))
             .collect();
         let envs: Vec<String> = c.environments.iter().map(|f| f.env.name.clone()).collect();

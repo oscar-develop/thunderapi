@@ -1,10 +1,13 @@
 //! The left side of a collection: its tree of folders and requests (with their menus), or the
 //! history of the requests sent.
 
+use std::time::Duration;
+
 use eframe::egui::{self, Align, Layout, RichText, Sense, Ui, vec2};
 use thunderapi_collection::tree::{Collection, Node, NodeKind};
 use thunderapi_collection::{Request, RequestKind};
 use thunderapi_core::search::fold;
+use thunderapi_core::settings::Settings;
 
 use super::dialogs::Dialog;
 use super::request::{method_color, method_short};
@@ -60,8 +63,23 @@ pub fn ui(tab: &mut CollectionTab, ui: &mut Ui, cx: &TabCx<'_>) {
     if tab.show_history {
         history(tab, ui, &mut actions);
     } else {
-        let width = ui.available_width();
-        controls::search_field(ui, &mut tab.filter, tr(i18n::FILTER_REQUESTS), width);
+        ui.horizontal(|ui| {
+            let folders = folder_ids(&c);
+            let room = if folders.is_empty() { 0.0 } else { 34.0 };
+            let width = ui.available_width() - room;
+            controls::search_field(ui, &mut tab.filter, tr(i18n::FILTER_REQUESTS), width);
+            if folders.is_empty() {
+                return;
+            }
+            // All open: the button folds them; otherwise it opens the rest.
+            if folders.iter().all(|id| tab.expanded.contains(id)) {
+                if icon_button(ui, &icons::FOLD_ALL, tr(i18n::FOLD_ALL)).clicked() {
+                    tab.expanded.clear();
+                }
+            } else if icon_button(ui, &icons::UNFOLD_ALL, tr(i18n::UNFOLD_ALL)).clicked() {
+                tab.expanded.extend(folders);
+            }
+        });
         ui.add_space(4.0);
         egui::ScrollArea::vertical()
             .id_salt("tree")
@@ -96,6 +114,18 @@ pub fn ui(tab: &mut CollectionTab, ui: &mut Ui, cx: &TabCx<'_>) {
     for action in actions {
         apply(tab, &c, action, cx);
     }
+}
+
+fn folder_ids(c: &Collection) -> Vec<String> {
+    fn walk(nodes: &[Node], out: &mut Vec<String>) {
+        for n in nodes.iter().filter(|n| n.is_folder()) {
+            out.push(n.id.clone());
+            walk(n.children(), out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(&c.items, &mut out);
+    out
 }
 
 fn matches(node: &Node, filter: &str) -> bool {
@@ -196,13 +226,14 @@ fn node_ui(
         }
         NodeKind::Request { request, .. } => {
             x += 16.0;
-            let (label, color) = if request.kind == RequestKind::Graphql {
-                ("GQL".to_owned(), p.special)
-            } else {
-                (
+            let socket = request.kind == RequestKind::Websocket;
+            let (label, color) = match request.kind {
+                RequestKind::Graphql => ("GQL".to_owned(), p.special),
+                RequestKind::Websocket => ("WS".to_owned(), p.special),
+                RequestKind::Http => (
                     method_short(&request.method),
                     method_color(p, &request.method),
-                )
+                ),
             };
             ui.painter().text(
                 egui::pos2(x, mid),
@@ -236,19 +267,21 @@ fn node_ui(
                 if ui.button(tr(i18n::OPEN)).clicked() {
                     actions.push(Action::Open(node.id.clone()));
                 }
-                if ui.button(tr(i18n::RUN)).clicked() {
-                    actions.push(Action::Runner(node.id.clone()));
-                }
-                if ui.button(tr(i18n::COMPARE_THIS)).clicked() {
-                    actions.push(Action::Compare(node.id.clone()));
+                if !socket {
+                    if ui.button(tr(i18n::RUN)).clicked() {
+                        actions.push(Action::Runner(node.id.clone()));
+                    }
+                    if ui.button(tr(i18n::COMPARE_THIS)).clicked() {
+                        actions.push(Action::Compare(node.id.clone()));
+                    }
                 }
                 if ui.button(tr(i18n::CLONE)).clicked() {
                     actions.push(Action::Clone(
                         node.id.clone(),
-                        format!("{} copy", node.name),
+                        format!("{} {}", node.name, tr(i18n::COPY_SUFFIX)),
                     ));
                 }
-                if ui.button(tr(i18n::COPY_AS_CURL_MENU)).clicked() {
+                if !socket && ui.button(tr(i18n::COPY_AS_CURL_MENU)).clicked() {
                     actions.push(Action::Copy(node.id.clone()));
                 }
                 ui.separator();
@@ -349,47 +382,62 @@ fn history(tab: &mut CollectionTab, ui: &mut Ui, actions: &mut Vec<Action>) {
         return;
     }
     ui.horizontal(|ui| {
-        ui.label(RichText::new(tr(i18n::HISTORY_HELP)).small().color(p.muted));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             if ui.add(controls::small_button(tr(i18n::CLEAR))).clicked() {
                 tab.history.clear();
             }
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                let help = RichText::new(tr(i18n::HISTORY_HELP)).small();
+                ui.add(egui::Label::new(help.color(p.muted)).wrap());
+            });
         });
     });
     let mut show = None;
+    let today = jiff::ZonedDateTime::now().strftime("%Y-%m-%d").to_string();
     egui::ScrollArea::vertical()
         .id_salt("history")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             for (i, entry) in tab.history.iter().enumerate() {
-                let sent = entry.outcome.sent.as_ref();
-                let method = sent.map(|s| s.method.clone()).unwrap_or_default();
-                let url = sent.map(|s| s.url.clone()).unwrap_or_default();
+                let record = &entry.record;
+                let method = &record.method;
+                // The day too, if it isn't today.
+                let at = match record.at.split_once(' ') {
+                    Some((day, time)) if day == today => time,
+                    _ => record.at.get(5..16).unwrap_or(&record.at),
+                };
                 let response = ui
                     .horizontal(|ui| {
-                        ui.label(RichText::new(&entry.at).small().monospace().color(p.muted));
+                        ui.label(RichText::new(at).small().monospace().color(p.muted));
                         ui.label(
-                            RichText::new(method_short(&method))
+                            RichText::new(method_short(method))
                                 .small()
                                 .monospace()
-                                .color(method_color(p, &method)),
+                                .color(method_color(p, method)),
                         );
-                        match &entry.outcome.response {
-                            Some(r) => ui.label(
-                                RichText::new(r.status.to_string())
+                        match record.status {
+                            0 => ui.label(RichText::new("×").small().color(p.error)),
+                            status => ui.label(
+                                RichText::new(status.to_string())
                                     .small()
-                                    .color(status_color(p, r.status)),
+                                    .color(status_color(p, status)),
                             ),
-                            None => ui.label(RichText::new("×").small().color(p.error)),
                         };
                         ui.add(
-                            egui::Label::new(RichText::new(&entry.name).small())
+                            egui::Label::new(RichText::new(&record.name).small())
                                 .truncate()
                                 .sense(Sense::click()),
                         )
                     })
                     .inner;
-                let response = response.on_hover_text(format!("{url}\n{}", entry.environment));
+                let sent = entry.outcome.as_ref().and_then(|o| o.sent.as_ref());
+                let url = sent.map_or(&record.url, |s| &s.url);
+                let time = Duration::from_millis(record.time_ms);
+                let response = response.on_hover_text(format!(
+                    "{url}\n{}\n{}",
+                    record.environment,
+                    super::response::time_text(time)
+                ));
                 if response.clicked() {
                     show = Some(i);
                 }
@@ -398,11 +446,11 @@ fn history(tab: &mut CollectionTab, ui: &mut Ui, actions: &mut Vec<Action>) {
     if let Some(i) = show
         && let Some(entry) = tab.history.get(i)
     {
-        let outcome = entry.outcome.clone();
-        actions.push(Action::Open(entry.id.clone()));
-        let id = entry.id.clone();
-        // The response is shown in the request's tab once it opens.
-        tab.pending_history = Some((id, outcome));
+        let id = entry.record.id.clone();
+        actions.push(Action::Open(id.clone()));
+        // The response is shown in the request's tab once it opens. Of the ones from other days
+        // only what was sent is known.
+        tab.pending_history = entry.outcome.clone().map(|outcome| (id, outcome));
     }
 }
 
@@ -505,9 +553,20 @@ pub fn reordered(c: &Collection, id: &str, up: bool) -> Option<Vec<String>> {
 }
 
 /// A new request named and placed as the dialog says.
-pub fn new_request(name: &str, method: &str, url: &str, graphql: bool) -> Request {
+pub fn new_request(
+    name: &str,
+    method: &str,
+    url: &str,
+    kind: RequestKind,
+    settings: &Settings,
+) -> Request {
+    if kind == RequestKind::Websocket {
+        return Request::websocket(name.trim(), url.trim());
+    }
     let mut r = Request::new(name.trim(), method, url.trim());
-    if graphql {
+    r.settings.follow_redirects = settings.follow_redirects;
+    r.settings.max_redirects = settings.max_redirects;
+    if kind == RequestKind::Graphql {
         r.kind = RequestKind::Graphql;
         r.method = "POST".into();
         r.body = thunderapi_collection::Body::Graphql {

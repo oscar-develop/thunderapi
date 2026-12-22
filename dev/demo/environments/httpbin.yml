@@ -7,3 +7,5 @@ variables:
     value: demo
   - name: password
     value: demo-password
+  - name: basicAuthPath
+    value: /basic-auth/demo/demo-password

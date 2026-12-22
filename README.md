@@ -67,11 +67,15 @@ bodies (JSON, XML, text, SPARQL, form URL-encoded, multipart with files, a file 
 variables), request variables, scripts before the request and after the response, assertions, tests, docs and
 per-request settings (timeout, redirects, URL encoding). `{{variables}}` are coloured green when they have a value and
 red when they don't. Headers, auth and scripts of the collection and its folders are inherited, as in Bruno. Ctrl+Enter
-sends, Ctrl+S saves.
+sends, Ctrl+S saves, Ctrl+K finds any request of the collection. Typing `{{` suggests the variables, and a list of
+parameters or headers can be edited as text. `{{?Question}}` asks for the value when sending.
+
+**WebSocket and live streams.** Connect, send messages (your own or the ones saved in the request) and see both sides of
+the conversation with their times. Server-sent events show up as they arrive.
 
 **Responses.** Status, time and size; the body pretty-printed with syntax highlighting, or raw; images previewed;
-headers, cookies, a timeline of what was sent, and the test and assertion results. Copy the body, or save the response
-as a capture to compare later.
+headers, cookies, a timeline of what was sent, and the test and assertion results. Search the body, or filter JSON with
+a path (`$.items[*].id`). Copy the body, save it to a file, or keep the response as a capture to compare later.
 
 **Auth.** Basic, Bearer, Digest, WSSE, API key, AWS Signature v4, OAuth 1.0 and OAuth 2.0 (authorization code with
 PKCE, client credentials, password, implicit), with the token fetched and refreshed automatically if you want. Tokens
@@ -80,8 +84,8 @@ are kept in memory only. NTLM settings are kept as they are, but not sent yet.
 <img alt="The runner: the requests of a folder run in order, each with its status, time and test results" src="docs/readme/thunderapi-runner.png" width="100%">
 
 **Runner.** Run a folder or the whole collection: iterations, a delay between requests, include or exclude by tag, stop
-at the first failure, and a CSV or JSON data file whose rows become variables. Each result opens with its request and
-response. Scripts can choose the next request or skip one.
+at the first failure, and CSV or JSON data, pasted or from a file, whose rows become variables. Each result opens with
+its request and response, and the run can be saved as a JUnit or JSON report. Scripts can choose the next request or skip one.
 
 **Comparator.** The thing Bruno doesn't have: send the same request to two environments (or two different requests, or
 a request and a saved capture) and see what differs: status, headers and the JSON body field by field, with text diffs
@@ -94,6 +98,8 @@ sensitive headers are hidden in it.
 **Environments.** Create, clone, rename and delete environments; one can extend another. Tick a variable as secret and
 its value moves to the Windows keyring; the YAML only says it exists. `.env` files and `{{process.env.NAME}}` work as in
 Bruno, and so do the dynamic variables (`{{$randomUUID}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`, and the rest).
+Global variables, in Settings, are there for every collection, and a list shows every variable in use, its value and
+where it comes from.
 
 <img alt="The environments editor: two environments, and the variables of one with the box that makes a value secret" src="docs/readme/thunderapi-environments.png" width="100%">
 
@@ -102,12 +108,14 @@ access to your files or programs, a time limit and an optional ban on sending re
 [docs/SCRIPTING.md](docs/SCRIPTING.md).
 
 **Import and code.** Import Postman (collections v2.0 and v2.1, and environments), Insomnia (v4 and v5), OpenAPI 3 and
-Swagger 2 (JSON or YAML), HAR files and cURL commands, with a preview of what comes over and what can't. Nothing imported
-is run. Any request can be copied as cURL or as code (PowerShell, JavaScript fetch, Python requests, Go and C#).
+Swagger 2 (JSON or YAML), HAR and `.http` files, and cURL commands, with a preview of what comes over and what can't. Nothing imported
+is run. Any request can be copied as cURL or as code (PowerShell, JavaScript fetch, Python,
+Go, C#, Java, PHP, Rust and HTTPie).
 
-**And also.** A history of the requests you sent this session (with sensitive headers hidden); cookies kept between
-requests like a browser; your own certificate authorities and a proxy; dark and light themes; keyboard shortcuts (F1
-lists them).
+**And also.** A history of the requests you sent, kept between sessions (with sensitive headers hidden and without the
+query); cookies kept between requests like a browser, with a window to see and delete them; your own certificate
+authorities, client certificates (mTLS) and a proxy; dark and light themes; keyboard shortcuts (F1 lists them); and a
+Help section that explains every feature, with a search.
 
 ### Bruno's older format
 

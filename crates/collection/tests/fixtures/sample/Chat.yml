@@ -5,3 +5,25 @@ info:
 
 websocket:
   url: wss://example.com/chat
+  headers:
+    - name: X-Room
+      value: "1"
+  message:
+    - title: hello
+      selected: true
+      message:
+        type: json
+        data: |-
+          {
+            "text": "hi"
+          }
+    - title: message 2
+      selected: false
+      message:
+        type: text
+        data: bye
+  auth: inherit
+
+settings:
+  timeout: 0
+  keepAliveInterval: 5000

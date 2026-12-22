@@ -10,9 +10,10 @@ use eframe::egui::{
     vec2,
 };
 use thunderapi_core::Lang;
-use thunderapi_core::settings::{ResponseLayout, Settings, ThemeChoice};
+use thunderapi_core::settings::{ClientCert, GlobalVar, ResponseLayout, Settings, ThemeChoice};
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
+use crate::help::Help;
 use crate::i18n::{self, tr};
 use crate::shell::AppCx;
 use crate::theme::{self, Palette, palette, primary_button};
@@ -27,8 +28,10 @@ const NAV: f32 = 190.0;
 pub enum Section {
     General,
     Network,
+    Variables,
     Scripts,
     Appearance,
+    Help,
     About,
 }
 
@@ -47,6 +50,7 @@ enum Updates {
 pub struct Preferences {
     pub open: bool,
     pub section: Section,
+    help: Help,
     updates: Updates,
     progress: Arc<Progress>,
     install: Install,
@@ -57,6 +61,7 @@ impl Default for Preferences {
         Self {
             open: false,
             section: Section::General,
+            help: Help::default(),
             updates: Updates::Idle,
             progress: Arc::default(),
             install: Install::detect(),
@@ -188,8 +193,10 @@ impl Preferences {
                                 match self.section {
                                     Section::General => general(ui, settings),
                                     Section::Network => network(ui, settings),
+                                    Section::Variables => globals(ui, settings),
                                     Section::Scripts => scripts(ui, settings),
                                     Section::Appearance => appearance(ui, settings),
+                                    Section::Help => self.help.ui(ui),
                                     Section::About => self.about(ui, logo, cx, close_app),
                                 }
                             });
@@ -203,8 +210,10 @@ impl Preferences {
         for (section, icon, name) in [
             (Section::General, &icons::SLIDERS, i18n::GENERAL),
             (Section::Network, &icons::GLOBE, i18n::NETWORK),
+            (Section::Variables, &icons::BRACES, i18n::GLOBAL_VARS),
             (Section::Scripts, &icons::LOCK, i18n::SCRIPTS_PRIVACY),
             (Section::Appearance, &icons::SUN, i18n::APPEARANCE),
+            (Section::Help, &icons::HELP, i18n::HELP),
             (Section::About, &icons::INFO, i18n::ABOUT),
         ] {
             if controls::nav_item(ui, icon, tr(name), self.section == section).clicked() {
@@ -435,6 +444,11 @@ fn network(ui: &mut Ui, s: &mut Settings) {
                     .prefix(format!("{} ", tr(i18n::MAX))),
             );
         });
+        ui.label(
+            RichText::new(tr(i18n::REDIRECTS_DEFAULT_HELP))
+                .small()
+                .color(p.muted),
+        );
     });
     field(ui, tr(i18n::CERTIFICATES), |ui| {
         controls::toggle(ui, &mut s.verify_tls, tr(i18n::VERIFY_TLS));
@@ -460,6 +474,42 @@ fn network(ui: &mut Ui, s: &mut Settings) {
                 .collect();
         }
         controls::toggle(ui, &mut s.keep_default_ca, tr(i18n::KEEP_DEFAULT_CA));
+    });
+    field(ui, tr(i18n::CLIENT_CERTS), |ui| {
+        ui.label(
+            RichText::new(tr(i18n::CLIENT_CERTS_HELP))
+                .small()
+                .color(p.muted),
+        );
+        let mut delete = None;
+        for (i, cert) in s.client_certs.iter_mut().enumerate() {
+            ui.push_id(("cert", i), |ui| {
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width() - 60.0) / 3.0;
+                    for (text, hint) in [
+                        (&mut cert.host, "api.example.com"),
+                        (&mut cert.cert, tr(i18n::CLIENT_CERT_FILE)),
+                        (&mut cert.key, tr(i18n::CLIENT_CERT_KEY)),
+                    ] {
+                        ui.add(
+                            egui::TextEdit::singleline(text)
+                                .hint_text(hint)
+                                .desired_width(width),
+                        );
+                    }
+                    if icons::icon_button(ui, &icons::TRASH, tr(i18n::DELETE)).clicked() {
+                        delete = Some(i);
+                    }
+                });
+            });
+        }
+        if let Some(i) = delete {
+            s.client_certs.remove(i);
+        }
+        let add = tr(i18n::ADD_CERTIFICATE);
+        if controls::icon_text_button(ui, &icons::PLUS, add, false).clicked() {
+            s.client_certs.push(ClientCert::default());
+        }
     });
     field(ui, tr(i18n::PROXY), |ui| {
         ui.add(
@@ -495,6 +545,53 @@ fn network(ui: &mut Ui, s: &mut Settings) {
     });
 }
 
+fn globals(ui: &mut Ui, s: &mut Settings) {
+    let p = palette(ui);
+    field(ui, tr(i18n::GLOBAL_VARS), |ui| {
+        ui.label(
+            RichText::new(tr(i18n::GLOBAL_VARS_HELP))
+                .small()
+                .color(p.muted),
+        );
+        ui.add_space(4.0);
+        let mut delete = None;
+        for (i, var) in s.globals.iter_mut().enumerate() {
+            ui.push_id(("global", i), |ui| {
+                ui.horizontal(|ui| {
+                    controls::check(ui, &mut var.enabled, "");
+                    let width = ui.available_width() - 60.0;
+                    for (text, hint, part) in [
+                        (&mut var.name, tr(i18n::NAME), 0.35),
+                        (&mut var.value, tr(i18n::VALUE), 0.65),
+                    ] {
+                        ui.add(
+                            egui::TextEdit::singleline(text)
+                                .font(theme::mono())
+                                .align(Align2::LEFT_CENTER)
+                                .hint_text(hint)
+                                .desired_width(width * part),
+                        );
+                    }
+                    if icons::icon_button(ui, &icons::TRASH, tr(i18n::DELETE)).clicked() {
+                        delete = Some(i);
+                    }
+                });
+            });
+        }
+        if let Some(i) = delete {
+            s.globals.remove(i);
+        }
+        ui.add_space(4.0);
+        let add = tr(i18n::ADD_VARIABLE);
+        if controls::icon_text_button(ui, &icons::PLUS, add, false).clicked() {
+            s.globals.push(GlobalVar {
+                enabled: true,
+                ..GlobalVar::default()
+            });
+        }
+    });
+}
+
 fn scripts(ui: &mut Ui, s: &mut Settings) {
     let p = palette(ui);
     field(ui, tr(i18n::SCRIPTS), |ui| {
@@ -519,6 +616,7 @@ fn scripts(ui: &mut Ui, s: &mut Settings) {
             ui.add(egui::DragValue::new(&mut s.history_limit).range(0..=100_000));
         });
         controls::toggle(ui, &mut s.history_bodies, tr(i18n::HISTORY_BODIES));
+        controls::toggle(ui, &mut s.history_saved, tr(i18n::HISTORY_SAVED));
     });
     field(ui, tr(i18n::CAPTURES), |ui| {
         ui.horizontal(|ui| {

@@ -84,7 +84,7 @@ pub enum NodeKind {
         request: Box<Request>,
         doc: Doc,
     },
-    /// gRPC, WebSocket and other items: shown, kept, not edited.
+    /// gRPC and other items: shown, kept, not edited.
     Other {
         kind: String,
         doc: Doc,
@@ -880,7 +880,7 @@ fn read_dir(
                 Ok(doc) => {
                     let kind = convert::item_type(&doc.value);
                     let node = match kind.as_str() {
-                        "http" | "graphql" | "" => {
+                        "http" | "graphql" | "websocket" | "" => {
                             let request = convert::read_request(&doc.value);
                             let title = if request.name.is_empty() {
                                 name.trim_end_matches(".yml")

@@ -145,6 +145,73 @@ pub fn pick_folder(
     rx
 }
 
+/// What a picked text file holds, with its name. `None`, cancelled.
+pub type PickedText = Option<Result<(String, String), String>>;
+
+/// Asks for a text file and reads it, without blocking the window.
+pub fn pick_text(
+    runtime: &tokio::runtime::Handle,
+    waker: Waker,
+    extensions: &'static [&'static str],
+) -> oneshot::Receiver<PickedText> {
+    const LARGEST: u64 = 32 * 1024 * 1024;
+    let (tx, rx) = oneshot::channel();
+    let picked = pick_file(runtime, std::sync::Arc::new(|| {}), extensions);
+    runtime.spawn(async move {
+        let result = match picked.await.ok().flatten() {
+            None => None,
+            Some(path) => Some(
+                async {
+                    let size = tokio::fs::metadata(&path).await?.len();
+                    if size > LARGEST {
+                        return Err(std::io::Error::other("more than 32 MB"));
+                    }
+                    let bytes = tokio::fs::read(&path).await?;
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                    Ok((
+                        name.unwrap_or_default(),
+                        String::from_utf8_lossy(&bytes).into_owned(),
+                    ))
+                }
+                .await
+                .map_err(|e: std::io::Error| format!("{}: {e}", path.display())),
+            ),
+        };
+        let _ = tx.send(result);
+        waker();
+    });
+    rx
+}
+
+/// Asks where to save and writes it there, without blocking the window. `None`, cancelled.
+pub fn save_file(
+    runtime: &tokio::runtime::Handle,
+    waker: Waker,
+    name: String,
+    bytes: Vec<u8>,
+) -> oneshot::Receiver<Option<Result<PathBuf, String>>> {
+    let (tx, rx) = oneshot::channel();
+    runtime.spawn(async move {
+        let picked = rfd::AsyncFileDialog::new()
+            .set_file_name(name)
+            .save_file()
+            .await
+            .map(|h| h.path().to_owned());
+        let result = match picked {
+            Some(path) => Some(
+                tokio::fs::write(&path, bytes)
+                    .await
+                    .map(|()| path.clone())
+                    .map_err(|e| format!("{}: {e}", path.display())),
+            ),
+            None => None,
+        };
+        let _ = tx.send(result);
+        waker();
+    });
+    rx
+}
+
 /// Asks for a file to open without blocking the window.
 pub fn pick_file(
     runtime: &tokio::runtime::Handle,

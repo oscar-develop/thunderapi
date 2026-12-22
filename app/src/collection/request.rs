@@ -2,15 +2,18 @@
 
 use std::time::Instant;
 
-use eframe::egui::{self, Align, Key, Layout, Modifiers, RichText, TextEdit, Ui};
+use eframe::egui::{self, Key, Modifiers, RichText, TextEdit, Ui};
 use thunderapi_collection::{
-    Body, BodyMode, FileBody, Param, ParamKind, Request, RequestKind, Setting,
+    Body, BodyMode, FieldKind, FileBody, KeyValue, MultipartField, Param, ParamKind, Request,
+    RequestKind, Setting, WsMessage,
 };
 use thunderapi_engine::exec::Outcome;
+use thunderapi_engine::{http, pretty};
 use tokio_util::sync::CancellationToken;
 
 use super::fields::{self, Lang, Names, RowAction};
 use super::response::ResponseView;
+use super::socket::Socket;
 use crate::i18n::{self, tr};
 use crate::theme::{self, Palette, palette};
 use crate::widgets::choice::Choice;
@@ -45,6 +48,8 @@ pub fn method_short(method: &str) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
+    /// Only WebSocket requests.
+    Messages,
     Params,
     Body,
     Headers,
@@ -60,6 +65,8 @@ pub enum Section {
 pub struct Running {
     pub cancel: CancellationToken,
     pub started: Instant,
+    /// What has arrived so far.
+    pub live: http::Live,
 }
 
 /// What the request page asks its collection to do.
@@ -75,6 +82,15 @@ pub enum Act {
     Code,
     Capture,
     CopyCurl,
+    /// Write a method that isn't in the list.
+    Method,
+    SaveBody,
+    /// See the cookies kept.
+    Cookies,
+    Connect,
+    Disconnect,
+    /// Send this message of a WebSocket request.
+    SendMessage(usize),
 }
 
 /// What the editor needs from the collection around it.
@@ -103,6 +119,9 @@ pub struct RequestTab {
     /// The environment the shown response was sent with.
     pub sent_env: String,
     pub view: ResponseView,
+    pub socket: Socket,
+    /// The message in sight, in a WebSocket request.
+    pub message: usize,
     /// A file being picked: the row of the multipart field, or `None` for the file body.
     pub picking: Option<(
         Option<usize>,
@@ -112,18 +131,25 @@ pub struct RequestTab {
 
 impl RequestTab {
     pub fn new(key: u64, id: String, request: Request) -> Self {
+        let section = if request.kind == RequestKind::Websocket {
+            Section::Messages
+        } else {
+            Section::Params
+        };
         Self {
             key,
             id,
             draft: request.clone(),
             saved: request,
-            section: Section::Params,
+            section,
             after_script: false,
             response_vars: false,
             running: None,
             outcome: None,
             sent_env: String::new(),
             view: ResponseView::default(),
+            socket: Socket::default(),
+            message: 0,
             picking: None,
         }
     }
@@ -133,21 +159,31 @@ impl RequestTab {
     }
 
     pub fn busy(&self) -> bool {
-        self.running.is_some()
+        self.running.is_some() || (self.socket.active() && !self.socket.connected)
+    }
+
+    pub fn is_socket(&self) -> bool {
+        self.draft.kind == RequestKind::Websocket
+    }
+
+    /// What Ctrl+Enter does.
+    fn go(&self) -> Act {
+        match self.is_socket() {
+            false => Act::Send,
+            true if self.socket.connected => Act::SendMessage(self.message),
+            true => Act::Connect,
+        }
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &EditCx<'_>, acts: &mut Vec<Act>) {
-        let focused_here = ui.memory(|m| m.focused().is_none()) || true;
-        if focused_here {
-            ui.input_mut(|i| {
-                if i.consume_key(Modifiers::COMMAND, Key::Enter) {
-                    acts.push(Act::Send);
-                }
-                if i.consume_key(Modifiers::COMMAND, Key::S) {
-                    acts.push(Act::Save);
-                }
-            });
-        }
+        ui.input_mut(|i| {
+            if i.consume_key(Modifiers::COMMAND, Key::Enter) {
+                acts.push(self.go());
+            }
+            if i.consume_key(Modifiers::COMMAND, Key::S) {
+                acts.push(Act::Save);
+            }
+        });
         self.url_bar(ui, cx, acts);
         ui.add_space(6.0);
         self.sections_bar(ui);
@@ -162,28 +198,55 @@ impl RequestTab {
 
     fn url_bar(&mut self, ui: &mut Ui, cx: &EditCx<'_>, acts: &mut Vec<Act>) {
         let p = palette(ui);
+        let socket = self.is_socket();
         ui.horizontal(|ui| {
-            let color = method_color(p, &self.draft.method);
-            let at = METHODS.iter().position(|m| *m == self.draft.method);
-            let (_, picked) = Choice::new(("method", self.key), &self.draft.method)
-                .tint(color)
-                .width(112.0)
-                .show(ui, METHODS, at);
-            if let Some(method) = picked.and_then(|i| METHODS.get(i)) {
-                self.draft.method = (*method).to_owned();
+            if socket {
+                ui.label(
+                    RichText::new("WS")
+                        .font(theme::semibold(13.5))
+                        .color(p.special),
+                );
+            } else {
+                let color = method_color(p, &self.draft.method);
+                let at = METHODS.iter().position(|m| *m == self.draft.method);
+                let mut methods = METHODS.to_vec();
+                methods.push(tr(i18n::OTHER_METHOD));
+                let (_, picked) = Choice::new(("method", self.key), &self.draft.method)
+                    .tint(color)
+                    .width(112.0)
+                    .show(ui, &methods, at);
+                match picked {
+                    Some(i) if i < METHODS.len() => self.draft.method = METHODS[i].to_owned(),
+                    Some(_) => acts.push(Act::Method),
+                    None => {}
+                }
             }
-            let send_width = 92.0;
+            let send_width = if socket { 116.0 } else { 92.0 };
             let width = ui.available_width() - send_width - 8.0;
             let before = self.draft.url.clone();
             let url =
                 fields::var_line(ui, &mut self.draft.url, cx.names, tr(i18n::URL_HINT), width);
-            if url.changed() && self.draft.url != before {
+            if url.changed() && self.draft.url != before && !socket {
                 sync_from_url(&mut self.draft);
             }
             if url.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                acts.push(Act::Send);
+                acts.push(self.go());
             }
-            if self.running.is_some() {
+            if socket {
+                let size = [send_width, theme::CONTROL];
+                if self.socket.active() {
+                    let button = egui::Button::new(tr(i18n::DISCONNECT));
+                    if ui.add_sized(size, button).clicked() {
+                        acts.push(Act::Disconnect);
+                    }
+                } else if ui
+                    .add_sized(size, theme::primary_button(ui, tr(i18n::CONNECT)))
+                    .on_hover_text("Ctrl+Enter")
+                    .clicked()
+                {
+                    acts.push(Act::Connect);
+                }
+            } else if self.running.is_some() {
                 if ui
                     .add_sized(
                         [send_width, theme::CONTROL],
@@ -236,9 +299,15 @@ impl RequestTab {
         );
         let docs = !r.docs.trim().is_empty();
         let dot = |on: bool| if on { " •" } else { "" };
+        let socket = self.is_socket();
+        let messages = count(r.messages.len());
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for (section, label) in [
+                (
+                    Section::Messages,
+                    format!("{}{messages}", tr(i18n::MESSAGES)),
+                ),
                 (
                     Section::Params,
                     format!("{}{}", tr(i18n::PARAMS), count(params)),
@@ -262,6 +331,18 @@ impl RequestTab {
                 (Section::Docs, format!("{}{}", tr(i18n::DOCS), dot(docs))),
                 (Section::Settings, tr(i18n::SETTINGS).to_owned()),
             ] {
+                let of_socket = matches!(
+                    section,
+                    Section::Messages
+                        | Section::Headers
+                        | Section::Auth
+                        | Section::Vars
+                        | Section::Docs
+                        | Section::Settings
+                );
+                if (socket && !of_socket) || (!socket && section == Section::Messages) {
+                    continue;
+                }
                 let selected = self.section == section;
                 if controls::text_tab(ui, &label, selected, None).clicked() {
                     self.section = section;
@@ -276,6 +357,10 @@ impl RequestTab {
         let key = self.key;
         let r = &mut self.draft;
         match self.section {
+            Section::Messages => {
+                let connected = self.socket.connected;
+                messages(ui, key, r, &mut self.message, connected, cx, acts);
+            }
             Section::Params => {
                 if fields::params(ui, &format!("params{key}"), &mut r.params, cx.names) {
                     sync_to_url(r);
@@ -286,6 +371,7 @@ impl RequestTab {
                 fields::key_values(
                     ui,
                     &format!("headers{key}"),
+                    tr(i18n::HEADERS),
                     &mut r.headers,
                     cx.names,
                     tr(i18n::ADD_HEADER),
@@ -332,6 +418,9 @@ impl RequestTab {
                 if out.forget_token {
                     acts.push(Act::ForgetToken);
                 }
+            }
+            Section::Vars if r.kind == RequestKind::Websocket => {
+                fields::variables(ui, &format!("vars{key}"), &mut r.vars, cx.names, None);
             }
             Section::Vars => {
                 controls::segmented(
@@ -404,6 +493,122 @@ impl RequestTab {
     }
 }
 
+/// The messages kept in a WebSocket request: one in sight, to edit it and send it.
+fn messages(
+    ui: &mut Ui,
+    key: u64,
+    r: &mut Request,
+    at: &mut usize,
+    connected: bool,
+    cx: &EditCx<'_>,
+    acts: &mut Vec<Act>,
+) {
+    let p = palette(ui);
+    let new = || WsMessage {
+        kind: "json".into(),
+        ..WsMessage::default()
+    };
+    if r.messages.is_empty() {
+        ui.label(RichText::new(tr(i18n::MESSAGES_HELP)).color(p.muted));
+        if controls::icon_text_button(ui, &icons::PLUS, tr(i18n::NEW_MESSAGE), false).clicked() {
+            r.messages.push(new());
+        }
+        return;
+    }
+    *at = (*at).min(r.messages.len() - 1);
+    ui.horizontal_wrapped(|ui| {
+        for (i, m) in r.messages.iter().enumerate() {
+            let title = if m.title.trim().is_empty() {
+                format!("{} {}", tr(i18n::MESSAGE), i + 1)
+            } else {
+                m.title.clone()
+            };
+            if controls::text_tab(ui, &title, i == *at, None).clicked() {
+                *at = i;
+            }
+        }
+        if icons::icon_button(ui, &icons::PLUS, tr(i18n::NEW_MESSAGE)).clicked() {
+            r.messages.push(new());
+            *at = r.messages.len() - 1;
+        }
+    });
+    ui.add_space(4.0);
+    let mut delete = false;
+    let Some(m) = r.messages.get_mut(*at) else {
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.add(
+            TextEdit::singleline(&mut m.title)
+                .hint_text(tr(i18n::NAME))
+                .align(egui::Align2::LEFT_CENTER)
+                .desired_width(160.0),
+        );
+        let mut kind = m.kind.clone();
+        let kinds = [
+            ("text".to_owned(), tr(i18n::TEXT)),
+            ("json".to_owned(), "JSON"),
+            ("xml".to_owned(), "XML"),
+        ];
+        if controls::segmented(ui, ("message-kind", key), &mut kind, &kinds) {
+            m.kind = kind;
+        }
+        prettify(ui, &mut m.data, &m.kind);
+        delete = icons::icon_button(ui, &icons::TRASH, tr(i18n::DELETE)).clicked();
+    });
+    ui.add_space(4.0);
+    let lang = match m.kind.as_str() {
+        "json" => Lang::Json,
+        "xml" => Lang::Xml,
+        _ => Lang::Text,
+    };
+    let salt = format!("message{key}-{at}");
+    fields::code(ui, &salt, &mut m.data, lang, 12, Some(cx.names));
+    ui.add_space(6.0);
+    let send = theme::primary_button(ui, tr(i18n::SEND_MESSAGE));
+    if ui
+        .add_enabled(connected, send)
+        .on_hover_text("Ctrl+Enter")
+        .on_disabled_hover_text(tr(i18n::CONNECT_FIRST))
+        .clicked()
+    {
+        acts.push(Act::SendMessage(*at));
+    }
+    if delete {
+        r.messages.remove(*at);
+        *at = at.saturating_sub(1);
+    }
+}
+
+/// The button that lays out JSON or XML; it says so if the text can't be read.
+fn prettify(ui: &mut Ui, text: &mut String, kind: &str) {
+    if !matches!(kind, "json" | "xml") {
+        return;
+    }
+    let key = egui::Id::unique("prettify-failed");
+    if ui.button(tr(i18n::PRETTIFY)).clicked() {
+        let better = if kind == "json" {
+            pretty::json(text)
+        } else {
+            pretty::xml(text)
+        };
+        let failed = better.is_none();
+        if let Some(better) = better {
+            *text = better;
+        }
+        ui.data_mut(|d| d.insert_temp(key, (failed, text.clone())));
+    }
+    // Until the text changes.
+    let failed: Option<(bool, String)> = ui.data(|d| d.get_temp(key));
+    if failed.is_some_and(|(failed, of)| failed && of == *text) {
+        ui.label(
+            RichText::new(tr(i18n::PRETTIFY_FAILED))
+                .small()
+                .color(palette(ui).error),
+        );
+    }
+}
+
 fn body(ui: &mut Ui, key: u64, r: &mut Request, cx: &EditCx<'_>, acts: &mut Vec<Act>) {
     let p = palette(ui);
     if r.kind == RequestKind::Graphql {
@@ -451,14 +656,10 @@ fn body(ui: &mut Ui, key: u64, r: &mut Request, cx: &EditCx<'_>, acts: &mut Vec<
         {
             r.body = convert_body(&r.body, m);
         }
-        if let Some(text) = match &mut r.body {
-            Body::Json(t) => Some(t),
-            _ => None,
-        } && ui.button(tr(i18n::PRETTIFY)).clicked()
-            && let Ok(value) = serde_json::from_str::<serde_json::Value>(text)
-            && let Ok(pretty) = serde_json::to_string_pretty(&value)
-        {
-            *text = pretty;
+        match &mut r.body {
+            Body::Json(text) => prettify(ui, text, "json"),
+            Body::Xml(text) => prettify(ui, text, "xml"),
+            _ => {}
         }
     });
     ui.add_space(6.0);
@@ -479,6 +680,7 @@ fn body(ui: &mut Ui, key: u64, r: &mut Request, cx: &EditCx<'_>, acts: &mut Vec<
             fields::key_values(
                 ui,
                 &format!("form{key}"),
+                tr(i18n::FIELDS),
                 rows,
                 cx.names,
                 tr(i18n::ADD_FIELD),
@@ -542,7 +744,7 @@ fn mode_label(mode: BodyMode) -> String {
     }
 }
 
-/// Another kind of body, keeping the text when both kinds have one.
+/// Another kind of body, keeping the text or the fields when both kinds have them.
 pub fn convert_body(body: &Body, to: BodyMode) -> Body {
     let text = body.raw().unwrap_or_default().to_owned();
     match to {
@@ -551,8 +753,31 @@ pub fn convert_body(body: &Body, to: BodyMode) -> Body {
         BodyMode::Text => Body::Text(text),
         BodyMode::Xml => Body::Xml(text),
         BodyMode::Sparql => Body::Sparql(text),
-        BodyMode::FormUrlEncoded => Body::FormUrlEncoded(Vec::new()),
-        BodyMode::Multipart => Body::Multipart(Vec::new()),
+        BodyMode::FormUrlEncoded => Body::FormUrlEncoded(match body {
+            Body::Multipart(rows) => rows
+                .iter()
+                .filter(|r| r.kind == FieldKind::Text)
+                .map(|r| KeyValue {
+                    enabled: r.enabled,
+                    description: r.description.clone(),
+                    ..KeyValue::new(&r.name, &r.value)
+                })
+                .collect(),
+            _ => Vec::new(),
+        }),
+        BodyMode::Multipart => Body::Multipart(match body {
+            Body::FormUrlEncoded(rows) => rows
+                .iter()
+                .map(|r| MultipartField {
+                    name: r.name.clone(),
+                    value: r.value.clone(),
+                    enabled: r.enabled,
+                    description: r.description.clone(),
+                    ..MultipartField::default()
+                })
+                .collect(),
+            _ => Vec::new(),
+        }),
         BodyMode::File => Body::File(Vec::new()),
         BodyMode::Graphql => Body::Graphql {
             query: text,
@@ -586,14 +811,17 @@ pub fn add_file(r: &mut Request, row: Option<usize>, path: String) {
 
 fn settings(ui: &mut Ui, r: &mut Request) {
     let p = palette(ui);
+    let socket = r.kind == RequestKind::Websocket;
     let s = &mut r.settings;
     egui::Grid::new("request-settings")
         .num_columns(2)
         .spacing([16.0, 10.0])
         .show(ui, |ui| {
-            ui.label(tr(i18n::ENCODE_URL));
-            controls::check(ui, &mut s.encode_url, tr(i18n::ENCODE_URL_HELP));
-            ui.end_row();
+            if !socket {
+                ui.label(tr(i18n::ENCODE_URL));
+                controls::check(ui, &mut s.encode_url, tr(i18n::ENCODE_URL_HELP));
+                ui.end_row();
+            }
             ui.label(tr(i18n::TIMEOUT));
             ui.horizontal(|ui| {
                 let mut inherit = matches!(s.timeout, Setting::Inherit);
@@ -614,6 +842,20 @@ fn settings(ui: &mut Ui, r: &mut Request) {
                 }
             });
             ui.end_row();
+            if socket {
+                ui.label(tr(i18n::KEEP_ALIVE));
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut s.keep_alive)
+                            .range(0..=3_600_000)
+                            .suffix(" ms"),
+                    );
+                    let help = RichText::new(tr(i18n::KEEP_ALIVE_HELP)).small();
+                    ui.label(help.color(p.muted));
+                });
+                ui.end_row();
+                return;
+            }
             ui.label(tr(i18n::REDIRECTS));
             ui.horizontal(|ui| {
                 controls::check(ui, &mut s.follow_redirects, tr(i18n::FOLLOW_REDIRECTS));
@@ -663,7 +905,6 @@ fn settings(ui: &mut Ui, r: &mut Request) {
             }
             ui.end_row();
         });
-    let _ = Layout::left_to_right(Align::Center);
 }
 
 /// The URL changed: its query goes to the parameters table, and its `:names` to the path ones.
@@ -686,47 +927,95 @@ pub fn sync_from_url(r: &mut Request) {
         .map(|mut p| {
             p.enabled = true;
             p.kind = ParamKind::Query;
+            // What the URL doesn't say stays.
+            if let Some(old) = r
+                .params
+                .iter()
+                .find(|o| o.kind == ParamKind::Query && o.enabled && o.name == p.name)
+            {
+                p.description.clone_from(&old.description);
+            }
             p
         })
         .collect();
     params.extend(disabled);
     for name in path_names(&r.url) {
-        let value = old_path
-            .iter()
-            .find(|p| p.name == name)
-            .map(|p| p.value.clone())
-            .unwrap_or_default();
+        let old = old_path.iter().find(|p| p.name == name).cloned();
         params.push(Param {
             name,
-            value,
             kind: ParamKind::Path,
             enabled: true,
-            description: String::new(),
+            ..old.unwrap_or_default()
         });
     }
     r.params = params;
 }
 
-/// The query table changed: the URL takes the enabled parameters.
+/// Writes in a query what would end the value or the name it is in, outside `{{variables}}`.
+/// The rest (spaces, accents) stays readable: it is encoded when sending.
+fn escape_query(text: &str, name: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if rest.starts_with("{{")
+            && let Some(end) = rest.find("}}")
+        {
+            out.push_str(&rest[..end + 2]);
+            rest = &rest[end + 2..];
+            continue;
+        }
+        let bytes = rest.as_bytes();
+        let hex = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_hexdigit);
+        match c {
+            '&' => out.push_str("%26"),
+            '#' => out.push_str("%23"),
+            '+' => out.push_str("%2B"),
+            '%' if hex(1) && hex(2) => out.push_str("%25"),
+            '=' if name => out.push_str("%3D"),
+            c => out.push(c),
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+/// The query table changed: the URL takes the enabled parameters. The ones that haven't changed
+/// stay written as they were.
 pub fn sync_to_url(r: &mut Request) {
     let (base, fragment) = match r.url.split_once('#') {
         Some((b, f)) => (b.to_owned(), Some(f.to_owned())),
         None => (r.url.clone(), None),
     };
-    let base = base.split('?').next().unwrap_or_default().to_owned();
+    let (base, old) = base
+        .split_once('?')
+        .map_or((base.as_str(), ""), |(b, q)| (b, q));
+    let mut written: Vec<(&str, Param)> = old
+        .split('&')
+        .filter_map(|raw| {
+            let read = thunderapi_engine::curl::query_params(&format!("?{raw}"));
+            Some((raw, read.into_iter().next()?))
+        })
+        .collect();
     let query: Vec<String> = r
         .params
         .iter()
         .filter(|p| p.kind == ParamKind::Query && p.enabled && !p.name.is_empty())
         .map(|p| {
+            let same = written
+                .iter()
+                .position(|(_, w)| w.name == p.name && w.value == p.value);
+            if let Some(i) = same {
+                return written.remove(i).0.to_owned();
+            }
+            let name = escape_query(&p.name, true);
             if p.value.is_empty() {
-                p.name.clone()
+                name
             } else {
-                format!("{}={}", p.name, p.value)
+                format!("{name}={}", escape_query(&p.value, false))
             }
         })
         .collect();
-    let mut url = base;
+    let mut url = base.to_owned();
     if !query.is_empty() {
         url.push('?');
         url.push_str(&query.join("&"));
@@ -783,11 +1072,48 @@ mod tests {
         assert_eq!(r.params[1].value, "a b");
         r.params[0].enabled = false;
         sync_to_url(&mut r);
-        assert_eq!(r.url, "{{base}}/users/:id/posts(:post)?q=a b");
+        assert_eq!(r.url, "{{base}}/users/:id/posts(:post)?q=a%20b");
         // The disabled one stays in the table when the URL changes again.
         r.url.push_str("&n=1");
         sync_from_url(&mut r);
         assert!(r.params.iter().any(|p| p.name == "page" && !p.enabled));
         assert!(path_names("http://localhost:8080/a").is_empty());
+    }
+
+    #[test]
+    fn values_with_the_signs_of_a_query_go_and_come_back() {
+        let mut r = Request::new("x", "GET", "http://x.test/a#top");
+        r.params = [
+            ("a&b", "1&2=3"),
+            ("plus", "1+1 %41 100%"),
+            ("var", "{{a&b}}#"),
+        ]
+        .into_iter()
+        .map(|(name, value)| Param {
+            name: name.into(),
+            value: value.into(),
+            enabled: true,
+            description: format!("about {name}"),
+            ..Param::default()
+        })
+        .collect();
+        let before = r.params.clone();
+        sync_to_url(&mut r);
+        assert_eq!(
+            r.url,
+            "http://x.test/a?a%26b=1%262=3&plus=1%2B1 %2541 100%&var={{a&b}}%23#top"
+        );
+        r.url = r.url.replace("{{a&b}}", "{{ab}}");
+        sync_from_url(&mut r);
+        assert_eq!(r.params[..2], before[..2]);
+        assert_eq!(r.params[2].value, "{{ab}}#");
+    }
+
+    #[test]
+    fn fields_survive_a_change_of_form() {
+        let form = Body::FormUrlEncoded(vec![KeyValue::new("a", "1")]);
+        let multipart = convert_body(&form, BodyMode::Multipart);
+        assert!(matches!(&multipart, Body::Multipart(f) if f[0].name == "a" && f[0].value == "1"));
+        assert_eq!(convert_body(&multipart, BodyMode::FormUrlEncoded), form);
     }
 }

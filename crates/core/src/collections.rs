@@ -31,6 +31,26 @@ impl CollectionEntry {
     }
 }
 
+/// A request sent, as it is remembered between runs. The address is the one written in the
+/// request, with its `{{variables}}`: their values may be secret.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistoryRecord {
+    /// Local time, `2026-12-22 10:31:05`.
+    pub at: String,
+    pub id: String,
+    pub name: String,
+    pub method: String,
+    pub url: String,
+    pub environment: String,
+    /// 0, no answer.
+    pub status: u16,
+    pub time_ms: u64,
+}
+
+/// Records kept of each collection.
+pub const HISTORY_KEPT: usize = 100;
+
 /// What was open in one collection.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -43,6 +63,9 @@ pub struct CollectionSession {
     pub environment: String,
     /// Folders unfolded in the sidebar, relative to the collection.
     pub expanded: Vec<String>,
+    /// The last requests sent, the newest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<HistoryRecord>,
 }
 
 /// What was open when ThunderAPI closed, to restore it.

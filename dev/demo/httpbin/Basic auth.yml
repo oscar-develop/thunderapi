@@ -5,7 +5,7 @@ info:
 
 http:
   method: GET
-  url: "{{baseUrl}}/basic-auth/{{user}}/{{password}}"
+  url: "{{baseUrl}}{{basicAuthPath}}"
   auth:
     type: basic
     username: "{{user}}"

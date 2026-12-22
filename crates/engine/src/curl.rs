@@ -26,9 +26,38 @@ pub enum CurlError {
     MissingValue(String),
 }
 
+/// "Copy as cURL (cmd)" of Chrome and Edge: everything special has a `^` in front, and a line
+/// break inside a value is `^` and two of them.
+fn from_cmd(command: &str) -> String {
+    let text = command.replace("\r\n", "\n");
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '^' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('\n') => {
+                if chars.next_if_eq(&'\n').is_some() {
+                    out.push('\n');
+                }
+            }
+            Some(other) => out.push(other),
+            None => {}
+        }
+    }
+    out
+}
+
 /// Splits a command line as a POSIX shell would (quotes and backslashes), without expanding
 /// anything.
 pub fn split(command: &str) -> Result<Vec<String>, CurlError> {
+    let command = &if command.contains("^\"") {
+        from_cmd(command)
+    } else {
+        command.to_owned()
+    };
     // Line continuations of bash, cmd and PowerShell.
     let text = command
         .replace("\\\r\n", " ")
@@ -81,6 +110,18 @@ pub fn split(command: &str) -> Result<Vec<String>, CurlError> {
                             Some('n') => current.push('\n'),
                             Some('t') => current.push('\t'),
                             Some('r') => current.push('\r'),
+                            // Chrome writes `!` as `\u0021`.
+                            Some(kind @ ('u' | 'x')) => {
+                                let digits = if kind == 'u' { 4 } else { 2 };
+                                let mut code = String::new();
+                                while code.len() < digits
+                                    && let Some(c) = chars.next_if(char::is_ascii_hexdigit)
+                                {
+                                    code.push(c);
+                                }
+                                let c = u32::from_str_radix(&code, 16).ok();
+                                current.extend(c.and_then(char::from_u32));
+                            }
                             Some(x) => current.push(x),
                             None => return Err(CurlError::Unclosed),
                         },
@@ -322,7 +363,7 @@ pub fn parse(command: &str) -> Result<Parsed, CurlError> {
         }
     }
     let url = url.ok_or(CurlError::NoUrl)?;
-    let mut url = if url.contains("://") {
+    let mut url = if crate::prepare::has_scheme(&url) || url.starts_with("{{") {
         url
     } else {
         format!("http://{url}")
@@ -412,10 +453,7 @@ fn encode_data(v: &str) -> String {
 }
 
 fn pretty(text: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(text)
-        .ok()
-        .and_then(|v| serde_json::to_string_pretty(&v).ok())
-        .unwrap_or_else(|| text.to_owned())
+    crate::pretty::json(text).unwrap_or_else(|| text.to_owned())
 }
 
 /// The query parameters of a URL, as the request's table shows them.
@@ -502,6 +540,27 @@ mod tests {
         let p = parse("curl -G --data-urlencode 'q=a b' http://x.test/s").unwrap();
         assert_eq!(p.request.method, "GET");
         assert_eq!(p.request.url, "http://x.test/s?q=a%20b");
+    }
+
+    #[test]
+    fn copied_from_chrome() {
+        // "Copy as cURL (cmd)".
+        let cmd = "curl ^\"https://x.test/a?b=1^&c=2^\" ^\r\n  -H ^\"accept: */*^\" ^\r\n  --data-raw ^\"^{^\\^\"name^\\^\":^\\^\"Ana^\\^\"^}^\"";
+        let r = parse(cmd).unwrap().request;
+        assert_eq!(r.url, "https://x.test/a?b=1&c=2");
+        assert_eq!(r.headers[0].value, "*/*");
+        assert_eq!(r.body, Body::Json("{\n  \"name\": \"Ana\"\n}".into()));
+        // "Copy as cURL (bash)" with characters bash would change.
+        let r = parse("curl http://x.test --data-raw $'hi\\u0021 \\'x\\''")
+            .unwrap()
+            .request;
+        assert!(
+            matches!(&r.body, Body::FormUrlEncoded(f) if f[0].name == "hi! 'x'"),
+            "{:?}",
+            r.body
+        );
+        // Variables are kept: the address may come from one.
+        assert_eq!(parse("curl {{base}}/a").unwrap().request.url, "{{base}}/a");
     }
 
     #[test]

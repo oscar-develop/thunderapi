@@ -52,8 +52,18 @@ says so), refreshed with their refresh token, and forgotten when ThunderAPI clos
 flows open the system browser and wait on a loopback address (`http://127.0.0.1:…`); a desktop app can't catch a
 callback anywhere else, so the dialog says so instead of waiting forever.
 
-**gRPC and WebSocket requests are kept, not sent.** Bruno collections can have them; ThunderAPI opens and saves them
-without losing anything, and says that they can't be sent from ThunderAPI yet. The same for NTLM authentication.
+**WebSocket uses the same HTTP client.** The connection starts as a request with the same TLS checks, authorities, proxy,
+cookies and auth as any other, only without HTTP/2. The comparator and the runner leave WebSocket requests out: a
+conversation has no single response to compare or check.
+
+**gRPC requests are kept, not sent.** Bruno collections can have them; ThunderAPI opens and saves them without losing
+anything, and says that they can't be sent from ThunderAPI yet. The same for NTLM authentication.
+
+**Bodies have a limit in memory.** The history stops keeping bodies at 64 MB in total and a run of the runner at 128 MB,
+so a long run over large responses doesn't fill the memory. Status, headers and tests are always kept.
+
+**A variable without a value in the host stops the request and is named.** Sent as it is, the braces would end up as an
+error about the URL that says nothing of the environment that was not chosen.
 
 ## Comparator
 
@@ -93,6 +103,9 @@ all shown open, so nothing it finds is hidden.
 
 **Searches ignore capitals and accents**, so `logistica` finds `Logística` (`search.rs` in the core).
 
+**The Help is inside Settings, written in the app.** It explains each feature in the three languages with no page to
+load and a search of its own; the status bar and the list of shortcuts open it.
+
 **In a narrow window the response goes under the request**, whatever the setting says: side by side, neither would be
 usable.
 
@@ -106,5 +119,9 @@ environment moves or copies its secrets; deleting it deletes them.
 `[redacted]` before a request goes into the history or a capture, and in the comparator's report. Bodies in the history
 are optional (Settings).
 
-**For now, the history and the global variables live in memory.** Both are lost when ThunderAPI closes. Keeping them on
-disk is planned, with the same redaction.
+**The history on disk has no query and no bodies.** What is kept between sessions is the method, the address as written
+(with its variables, not their values) without its query or user, the status and the time: tokens often travel in the
+query, and hiding only the names we know would leave the others.
+
+**Global variables are a setting, and a script changes them only for the session.** They are plain text in the settings
+file, so a token that a script puts in one is not written to disk behind your back.

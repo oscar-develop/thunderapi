@@ -1,26 +1,34 @@
-//! The request as code to copy: cURL, PowerShell, JavaScript `fetch`, Python `requests`, Go and
-//! C#. Made from the request as it would go out, with its variables replaced.
+//! The request as code to copy: cURL, HTTPie, PowerShell, JavaScript `fetch`, Python `requests`,
+//! Go, C#, Java, PHP and Rust. Made from the request as it would go out, with its variables replaced.
 
 use crate::http::{OutBody, Outgoing};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
     Curl,
+    Httpie,
     PowerShell,
     Fetch,
     Python,
     Go,
     CSharp,
+    Java,
+    Php,
+    Rust,
 }
 
 impl Language {
-    pub const ALL: [Language; 6] = [
+    pub const ALL: [Language; 10] = [
         Language::Curl,
+        Language::Httpie,
         Language::PowerShell,
         Language::Fetch,
         Language::Python,
         Language::Go,
         Language::CSharp,
+        Language::Java,
+        Language::Php,
+        Language::Rust,
     ];
 
     pub fn label(self) -> &'static str {
@@ -31,18 +39,25 @@ impl Language {
             Language::Python => "Python (requests)",
             Language::Go => "Go (net/http)",
             Language::CSharp => "C# (HttpClient)",
+            Language::Httpie => "HTTPie",
+            Language::Java => "Java (HttpClient)",
+            Language::Php => "PHP (cURL)",
+            Language::Rust => "Rust (reqwest)",
         }
     }
 
     /// For syntax highlighting.
     pub fn extension(self) -> &'static str {
         match self {
-            Language::Curl => "sh",
+            Language::Curl | Language::Httpie => "sh",
             Language::PowerShell => "ps1",
             Language::Fetch => "js",
             Language::Python => "py",
             Language::Go => "go",
             Language::CSharp => "cs",
+            Language::Java => "java",
+            Language::Php => "php",
+            Language::Rust => "rs",
         }
     }
 }
@@ -55,6 +70,10 @@ pub fn generate(out: &Outgoing, language: Language) -> String {
         Language::Python => python(out),
         Language::Go => go(out),
         Language::CSharp => csharp(out),
+        Language::Httpie => httpie(out),
+        Language::Java => java(out),
+        Language::Php => php(out),
+        Language::Rust => rust(out),
     }
 }
 
@@ -331,6 +350,149 @@ fn csharp(out: &Outgoing) -> String {
         ));
     }
     s.push_str("var response = await client.SendAsync(request);\nConsole.WriteLine($\"{(int)response.StatusCode} {await response.Content.ReadAsStringAsync()}\");");
+    s
+}
+
+fn httpie(out: &Outgoing) -> String {
+    let mut lines = vec![format!("http {} {}", out.method, sh(&out.url))];
+    for (k, v) in &out.headers {
+        // An empty value is written with a semicolon.
+        lines.push(if v.is_empty() {
+            format!("  {}", sh(&format!("{k};")))
+        } else {
+            format!("  {}", sh(&format!("{k}:{v}")))
+        });
+    }
+    if let OutBody::Multipart(parts) = &out.body {
+        lines[0] = lines[0].replacen("http ", "http --multipart ", 1);
+        for p in parts {
+            lines.push(match &p.file_name {
+                Some(name) => format!("  {}", sh(&format!("{}@{name}", p.name))),
+                None => format!(
+                    "  {}",
+                    sh(&format!("{}={}", p.name, String::from_utf8_lossy(&p.data)))
+                ),
+            });
+        }
+    } else if let Some(body) = body_text(out) {
+        lines.push(format!("  --raw {}", sh(&body)));
+    }
+    if out.follow_redirects {
+        lines.push("  --follow".into());
+    }
+    lines.join(" \\\n")
+}
+
+fn java(out: &Outgoing) -> String {
+    let mut s = String::from(
+        "import java.net.URI;\nimport java.net.http.HttpClient;\nimport java.net.http.HttpRequest;\nimport java.net.http.HttpResponse;\n\n",
+    );
+    let policy = if out.follow_redirects {
+        "NORMAL"
+    } else {
+        "NEVER"
+    };
+    s.push_str(&format!(
+        "HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.{policy}).build();\n"
+    ));
+    let body = match (&out.body, body_text(out)) {
+        (OutBody::Multipart(_), _) => {
+            s.push_str("// Multipart bodies: HttpClient has no builder for them; add a library.\n");
+            "HttpRequest.BodyPublishers.noBody()".to_owned()
+        }
+        (_, Some(body)) => format!("HttpRequest.BodyPublishers.ofString({})", dq(&body)),
+        _ => "HttpRequest.BodyPublishers.noBody()".to_owned(),
+    };
+    s.push_str(&format!(
+        "HttpRequest request = HttpRequest.newBuilder(URI.create({}))\n    .method({}, {body})\n",
+        dq(&out.url),
+        dq(&out.method)
+    ));
+    for (k, v) in &out.headers {
+        s.push_str(&format!("    .header({}, {})\n", dq(k), dq(v)));
+    }
+    s.push_str("    .build();\nHttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());\nSystem.out.println(response.statusCode() + \" \" + response.body());");
+    s
+}
+
+fn php(out: &Outgoing) -> String {
+    // Single quotes: nothing inside is a variable.
+    let q = |s: &str| format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"));
+    let mut s = format!("<?php\n\n$curl = curl_init({});\n", q(&out.url));
+    s.push_str("curl_setopt_array($curl, [\n    CURLOPT_RETURNTRANSFER => true,\n");
+    s.push_str(&format!(
+        "    CURLOPT_CUSTOMREQUEST => {},\n",
+        q(&out.method)
+    ));
+    if out.follow_redirects {
+        s.push_str("    CURLOPT_FOLLOWLOCATION => true,\n");
+    }
+    if !out.headers.is_empty() {
+        s.push_str("    CURLOPT_HTTPHEADER => [\n");
+        for (k, v) in &out.headers {
+            s.push_str(&format!("        {},\n", q(&format!("{k}: {v}"))));
+        }
+        s.push_str("    ],\n");
+    }
+    if let OutBody::Multipart(parts) = &out.body {
+        s.push_str("    CURLOPT_POSTFIELDS => [\n");
+        for p in parts {
+            let value = match &p.file_name {
+                Some(name) => format!("new CURLFile({})", q(name)),
+                None => q(&String::from_utf8_lossy(&p.data)),
+            };
+            s.push_str(&format!("        {} => {value},\n", q(&p.name)));
+        }
+        s.push_str("    ],\n");
+    } else if let Some(body) = body_text(out) {
+        s.push_str(&format!("    CURLOPT_POSTFIELDS => {},\n", q(&body)));
+    }
+    s.push_str("]);\n\n$body = curl_exec($curl);\necho curl_getinfo($curl, CURLINFO_HTTP_CODE), ' ', $body;\ncurl_close($curl);");
+    s
+}
+
+fn rust(out: &Outgoing) -> String {
+    let method = match out.method.as_str() {
+        "GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS" => {
+            format!("reqwest::Method::{}", out.method)
+        }
+        other => format!("{other:?}.parse()?"),
+    };
+    let mut s = String::from(
+        "#[tokio::main]\nasync fn main() -> Result<(), Box<dyn std::error::Error>> {\n",
+    );
+    if out.follow_redirects {
+        s.push_str("    let client = reqwest::Client::new();\n");
+    } else {
+        s.push_str("    let client = reqwest::Client::builder()\n        .redirect(reqwest::redirect::Policy::none())\n        .build()?;\n");
+    }
+    if let OutBody::Multipart(parts) = &out.body {
+        s.push_str("    let form = reqwest::multipart::Form::new()");
+        for p in parts {
+            s.push_str(&match &p.file_name {
+                Some(name) => format!("\n        .file({:?}, {name:?})\n        .await?", p.name),
+                None => format!(
+                    "\n        .text({:?}, {:?})",
+                    p.name,
+                    String::from_utf8_lossy(&p.data)
+                ),
+            });
+        }
+        s.push_str(";\n");
+    }
+    s.push_str(&format!(
+        "    let response = client\n        .request({method}, {:?})\n",
+        out.url
+    ));
+    for (k, v) in &out.headers {
+        s.push_str(&format!("        .header({k:?}, {v:?})\n"));
+    }
+    if matches!(out.body, OutBody::Multipart(_)) {
+        s.push_str("        .multipart(form)\n");
+    } else if let Some(body) = body_text(out) {
+        s.push_str(&format!("        .body({body:?})\n"));
+    }
+    s.push_str("        .send()\n        .await?;\n    println!(\"{} {}\", response.status(), response.text().await?);\n    Ok(())\n}");
     s
 }
 

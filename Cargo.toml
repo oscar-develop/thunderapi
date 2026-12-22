@@ -33,6 +33,7 @@ boa_engine = "0.22"
 bytes = "1"
 cookie_store = "0.22"
 directories = "6"
+encoding_rs = "0.8"
 eframe = { version = "0.38.1", default-features = false, features = [
     "glow",
     "default_fonts",
@@ -45,7 +46,7 @@ eframe = { version = "0.38.1", default-features = false, features = [
 ] }
 egui_kittest = "0.38.1"
 env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 hmac = "0.13"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "ico", "webp"] }
 indexmap = { version = "2", features = ["serde"] }
@@ -83,6 +84,8 @@ syntect = { version = "5", default-features = false, features = ["default-syntax
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "macros", "io-util", "fs"] }
+# WebSocket frames over the connection reqwest upgrades (its TLS, proxy and certificates).
+tokio-tungstenite = { version = "0.28", default-features = false }
 tokio-util = "0.7"
 two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
 url = "2"

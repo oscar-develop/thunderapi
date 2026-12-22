@@ -2,13 +2,13 @@
 //! with a row of a data file (CSV or JSON) per iteration. Scripts may jump
 //! (`bru.runner.setNextRequest`), skip (`skipRequest`) or stop (`stopExecution`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::Value as Json;
-use thunderapi_collection::Collection;
+use thunderapi_collection::{Collection, RequestKind};
 
 use crate::exec::{self, Context, Outcome, RunRequest};
 use crate::prepare;
@@ -73,6 +73,12 @@ pub fn selection(collection: &Collection, folder: &str, options: &Options) -> Ve
         .into_iter()
         .filter(|n| {
             let tags = n.request().map(|r| r.tags.as_slice()).unwrap_or_default();
+            // A connection has no end: it isn't part of a run.
+            if n.request()
+                .is_some_and(|r| r.kind == RequestKind::Websocket)
+            {
+                return false;
+            }
             (options.tags_include.is_empty()
                 || tags.iter().any(|t| options.tags_include.contains(t)))
                 && !tags.iter().any(|t| options.tags_exclude.contains(t))
@@ -95,7 +101,16 @@ pub async fn run(
     let mut summary = Summary::default();
     let mut ctx = ctx.clone();
     ctx.mode = "runner".into();
-    let iterations = options.iterations.max(1);
+    // Every row of the data is used, also when only one iteration is asked for.
+    let iterations = options.iterations.max(options.data.len() as u32).max(1);
+    // The columns of the data are of this run: what they hid comes back when it ends.
+    let columns: BTreeSet<&String> = options.data.iter().flat_map(BTreeMap::keys).collect();
+    let hidden: Vec<(String, Json)> = vars
+        .runtime
+        .iter()
+        .filter(|(k, _)| columns.contains(k))
+        .cloned()
+        .collect();
     'outer: for iteration in 0..iterations {
         on_event(Event::Iteration {
             number: iteration + 1,
@@ -194,6 +209,8 @@ pub async fn run(
             }
         }
     }
+    vars.runtime.retain(|(k, _)| !columns.contains(k));
+    vars.runtime.extend(hidden);
     summary.duration = started.elapsed();
     on_event(Event::Done(summary.clone()));
     summary

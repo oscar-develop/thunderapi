@@ -6,13 +6,30 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align, Layout, RichText, TextEdit, Ui};
 use thunderapi_collection::tree::Collection;
 use thunderapi_engine::exec::Outcome;
+use thunderapi_engine::report::{self, Entry, Format};
 use thunderapi_engine::runner::{self, Event, Options, Summary};
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use super::response::{ResponseView, status_color, time_text};
 use crate::i18n::{self, tr};
+use crate::system::PickedText;
 use crate::theme::{self, palette};
 use crate::widgets::controls;
+
+/// Bytes of answers kept in a run; over this, only the ones of the requests that failed.
+const MOST_BYTES: usize = 128 * 1024 * 1024;
+/// Rows of data written in the field; a larger file is only named.
+const DATA_SHOWN: usize = 20_000;
+const ROW: f32 = 24.0;
+
+/// What the page asks its collection to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunnerOut {
+    Start,
+    PickData,
+    Export(Format),
+}
 
 pub struct Row {
     pub iteration: u32,
@@ -30,6 +47,15 @@ pub struct RunnerPage {
     iterations: u32,
     delay_ms: u64,
     data: String,
+    /// The file the data comes from, when it is too long for the field.
+    data_file: Option<String>,
+    /// A file of data being picked.
+    pub picking: Option<oneshot::Receiver<PickedText>>,
+    /// The options read last and the text they are of: a file isn't read on every frame.
+    rows_of_data: Option<(String, Result<usize, String>)>,
+    /// The environment the run started with: its changes go there.
+    pub environment: String,
+    bytes: usize,
     include: String,
     exclude: String,
     bail: bool,
@@ -61,6 +87,11 @@ impl RunnerPage {
             iterations: 1,
             delay_ms: 0,
             data: String::new(),
+            data_file: None,
+            picking: None,
+            rows_of_data: None,
+            environment: String::new(),
+            bytes: 0,
             include: String::new(),
             exclude: String::new(),
             bail: false,
@@ -100,7 +131,45 @@ impl RunnerPage {
         }
     }
 
+    /// How many rows the data has, or why it can't be read.
+    fn data_rows(&mut self) -> Result<usize, String> {
+        match &self.rows_of_data {
+            Some((of, result)) if *of == self.data => result.clone(),
+            _ => {
+                let result = if self.data.trim().is_empty() {
+                    Ok(0)
+                } else {
+                    runner::parse_data(&self.data).map(|rows| rows.len())
+                };
+                self.rows_of_data = Some((self.data.clone(), result.clone()));
+                result
+            }
+        }
+    }
+
+    /// The results as a file, with its name. `None` before the end of a run.
+    pub fn report(&self, format: Format) -> Option<(String, Vec<u8>)> {
+        let summary = self.summary.as_ref()?;
+        let entries: Vec<Entry<'_>> = self
+            .rows
+            .iter()
+            .map(|r| Entry {
+                iteration: r.iteration,
+                id: &r.id,
+                name: &r.name,
+                outcome: &r.outcome,
+            })
+            .collect();
+        let name = match format {
+            Format::Json => "report.json",
+            Format::Junit => "junit.xml",
+        };
+        let text = report::write(format, &self.title, &entries, summary);
+        Some((name.to_owned(), text.into_bytes()))
+    }
+
     pub fn begin(&mut self, cancel: CancellationToken, total: usize) {
+        self.bytes = 0;
         self.running = Some((cancel, Instant::now()));
         self.rows.clear();
         self.summary = None;
@@ -117,9 +186,17 @@ impl RunnerPage {
                 id,
                 name,
                 iteration,
-                outcome,
+                mut outcome,
                 ..
             } => {
+                // A long run must not take all the memory.
+                let passed = outcome.passed();
+                if let Some(r) = &mut outcome.response {
+                    if passed && self.bytes + r.body.len() > MOST_BYTES {
+                        r.body = Default::default();
+                    }
+                    self.bytes += r.body.len();
+                }
                 self.rows.push(Row {
                     iteration,
                     id,
@@ -135,12 +212,30 @@ impl RunnerPage {
         }
     }
 
-    pub fn poll_data(&mut self) {}
+    /// The file of data picked, once it is read. `Err`, it couldn't be.
+    pub fn poll_data(&mut self) -> Result<(), String> {
+        let Some(rx) = &mut self.picking else {
+            return Ok(());
+        };
+        match rx.try_recv() {
+            Ok(picked) => {
+                self.picking = None;
+                if let Some((name, text)) = picked.transpose()? {
+                    self.data_file = (text.len() > DATA_SHOWN).then_some(name);
+                    self.data = text;
+                }
+            }
+            Err(oneshot::error::TryRecvError::Closed) => self.picking = None,
+            Err(oneshot::error::TryRecvError::Empty) => {}
+        }
+        Ok(())
+    }
 
-    /// Returns `true` when the run is to start.
-    pub fn ui(&mut self, ui: &mut Ui, c: &Collection, environment: &str) -> bool {
+    /// Returns what is to be done.
+    pub fn ui(&mut self, ui: &mut Ui, c: &Collection, environment: &str) -> Option<RunnerOut> {
         let p = palette(ui);
-        let mut start = false;
+        let mut out = None;
+        let rows_of_data = self.data_rows();
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(format!("{} · {}", tr(i18n::RUNNER), self.title))
@@ -160,8 +255,16 @@ impl RunnerPage {
             );
         });
         ui.add_space(6.0);
-        let count = match self.options() {
-            Ok(o) => self.filter(runner::selection(c, &self.folder, &o)).len(),
+        let count = match &rows_of_data {
+            Ok(_) => {
+                let options = Options {
+                    tags_include: tags(&self.include),
+                    tags_exclude: tags(&self.exclude),
+                    ..Options::default()
+                };
+                self.filter(runner::selection(c, &self.folder, &options))
+                    .len()
+            }
             Err(_) => 0,
         };
         egui::CollapsingHeader::new(tr(i18n::RUN_OPTIONS))
@@ -200,15 +303,42 @@ impl RunnerPage {
                         ui.end_row();
                         ui.label(tr(i18n::DATA));
                         ui.vertical(|ui| {
-                            ui.add(
-                                TextEdit::multiline(&mut self.data)
-                                    .font(theme::mono())
-                                    .desired_rows(4)
-                                    .desired_width(420.0)
-                                    .hint_text("name,email\nAna,ana@example.com"),
-                            );
+                            if let Some(name) = &self.data_file {
+                                ui.label(RichText::new(name).font(theme::mono()));
+                            } else {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("data")
+                                    .max_height(110.0)
+                                    .auto_shrink([true, true])
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            TextEdit::multiline(&mut self.data)
+                                                .font(theme::mono())
+                                                .desired_rows(4)
+                                                .desired_width(420.0)
+                                                .hint_text("name,email\nAna,ana@example.com"),
+                                        );
+                                    });
+                            }
+                            ui.horizontal(|ui| {
+                                let pick = controls::small_button(tr(i18n::LOAD_DATA));
+                                if ui.add(pick).clicked() {
+                                    out = Some(RunnerOut::PickData);
+                                }
+                                if !self.data.is_empty() {
+                                    let clear = controls::small_button(tr(i18n::CLEAR));
+                                    if ui.add(clear).clicked() {
+                                        self.data.clear();
+                                        self.data_file = None;
+                                    }
+                                    if let Ok(n) = &rows_of_data {
+                                        let rows = i18n::count(*n, i18n::ROW_ONE, i18n::ROW_MANY);
+                                        ui.label(RichText::new(rows).small().color(p.muted));
+                                    }
+                                }
+                            });
                             ui.label(RichText::new(tr(i18n::DATA_HELP)).small().color(p.muted));
-                            if let Err(e) = self.options() {
+                            if let Err(e) = &rows_of_data {
                                 ui.label(RichText::new(e).small().color(p.error));
                             }
                         });
@@ -242,7 +372,7 @@ impl RunnerPage {
                     .add_enabled(count > 0, theme::primary_button(ui, &label))
                     .clicked()
                 {
-                    start = true;
+                    out = Some(RunnerOut::Start);
                 }
             }
             if let Some(s) = &self.summary {
@@ -269,6 +399,17 @@ impl RunnerPage {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 controls::check(ui, &mut self.failed_only, tr(i18n::FAILED_ONLY));
+                if self.summary.is_some() {
+                    for (format, name) in [(Format::Junit, "JUnit"), (Format::Json, "JSON")] {
+                        if ui
+                            .add(controls::small_button(name))
+                            .on_hover_text(tr(i18n::EXPORT_REPORT))
+                            .clicked()
+                        {
+                            out = Some(RunnerOut::Export(format));
+                        }
+                    }
+                }
             });
         });
         ui.separator();
@@ -278,19 +419,22 @@ impl RunnerPage {
         } else {
             height
         };
+        let shown: Vec<usize> = (0..self.rows.len())
+            .filter(|i| !self.failed_only || !self.rows[*i].outcome.passed())
+            .collect();
         egui::ScrollArea::vertical()
             .id_salt(("runner-rows", self.key))
             .max_height(rows_height)
             .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for (i, row) in self.rows.iter().enumerate() {
+            .show_rows(ui, ROW, shown.len(), |ui, visible| {
+                for i in &shown[visible] {
+                    let i = *i;
+                    let row = &self.rows[i];
                     let passed = row.outcome.passed();
-                    if self.failed_only && passed {
-                        continue;
-                    }
                     let selected = self.selected == Some(i);
                     let r = ui
                         .horizontal(|ui| {
+                            ui.set_height(ROW);
                             let (mark, color) = if row.outcome.skipped {
                                 ("–", p.muted)
                             } else if passed {
@@ -356,6 +500,6 @@ impl RunnerPage {
                 &mut acts,
             );
         }
-        start
+        out
     }
 }

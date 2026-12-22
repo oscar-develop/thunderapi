@@ -3,8 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-use thunderapi_collection::tree::{self, Collection, Error, NodeKind};
-use thunderapi_collection::{Auth, Body, Environment, Request, Variable};
+use thunderapi_collection::tree::{self, Collection, Error};
+use thunderapi_collection::{Auth, Body, Environment, Request, RequestKind, Variable, WsMessage};
 
 /// A copy of the sample collection in a temporary folder.
 fn sample() -> (tempfile::TempDir, PathBuf) {
@@ -68,7 +68,7 @@ fn opens_in_bruno_s_order() {
         .map(|n| n.name.as_str())
         .collect();
     assert_eq!(users, ["List users", "Create user"]);
-    assert!(matches!(c.items[3].kind, NodeKind::Other { ref kind, .. } if kind == "websocket"));
+    assert!(matches!(c.items[3].request(), Some(r) if r.kind == RequestKind::Websocket));
     assert_eq!(c.environments.len(), 2);
     assert!(c.environments[0].env.variables[1].secret);
     assert_eq!(c.dotenv, [("API_KEY".to_owned(), "abc123".to_owned())]);
@@ -236,4 +236,33 @@ fn a_new_collection_is_valid_opencollection() {
         std::fs::read_to_string(root.join("opencollection.yml")).unwrap(),
         "opencollection: 1.0.0\n\ninfo:\n  name: New API\nbundled: false\nextensions: {}\n"
     );
+}
+
+#[test]
+fn websocket_messages_are_written_as_bruno_does() {
+    let (_dir, root) = sample();
+    let mut c = Collection::open(&root).unwrap();
+    let chat = c.find("Chat.yml").unwrap().request().unwrap().clone();
+    assert_eq!(chat.messages.len(), 2);
+    assert_eq!(chat.messages[0].title, "hello");
+    assert!(chat.messages[0].selected);
+    assert_eq!(chat.messages[1].data, "bye");
+    assert_eq!(chat.settings.keep_alive, 5000);
+    // A single message without a name is written without the list.
+    let mut one = Request::websocket("One", "wss://example.com");
+    one.messages = vec![WsMessage {
+        kind: "text".into(),
+        data: "ping".into(),
+        ..WsMessage::default()
+    }];
+    let id = c.create_request("", one.clone()).unwrap();
+    let text = std::fs::read_to_string(root.join(&id)).unwrap();
+    assert!(
+        text.contains("  message:\n    type: text\n    data: ping\n"),
+        "{text}"
+    );
+    assert!(!text.contains("http:"), "{text}");
+    let again = Collection::open(&root).unwrap();
+    let read = again.find(&id).unwrap().request().unwrap();
+    assert_eq!(read.messages, one.messages);
 }

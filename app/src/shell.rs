@@ -308,7 +308,8 @@ impl Shell {
     fn session(&self) -> Session {
         let mut collections = self.session_rest.collections.clone();
         for tab in &self.tabs {
-            collections.insert(tab.path.display().to_string(), tab.session_state());
+            let state = tab.session_state(self.settings.history_saved);
+            collections.insert(tab.path.display().to_string(), state);
         }
         // Collections no longer in the list are forgotten.
         collections.retain(|k, _| {
@@ -387,7 +388,7 @@ impl Shell {
         if index >= self.tabs.len() {
             return;
         }
-        let state = self.tabs[index].session_state();
+        let state = self.tabs[index].session_state(self.settings.history_saved);
         self.session_rest
             .collections
             .insert(self.tabs[index].path.display().to_string(), state);
@@ -608,6 +609,16 @@ impl Shell {
                 i.consume_key(Modifiers::COMMAND, Key::I),
             )
         });
+        let find = ctx.input_mut(|i| {
+            i.consume_key(Modifiers::COMMAND, Key::K) || i.consume_key(Modifiers::COMMAND, Key::P)
+        });
+        if find
+            && !self.prefs.open
+            && let Active::Collection(i) = self.active
+            && let Some(tab) = self.tabs.get_mut(i)
+        {
+            tab.dialog = Some(crate::collection::dialogs::Dialog::find());
+        }
         if home {
             self.active = Active::Home;
             self.prefs.open = false;
@@ -674,6 +685,9 @@ impl Shell {
                     }
                     if icon_button(ui, &icons::GITHUB, tr(i18n::OPEN_GITHUB)).clicked() {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(update::REPO_URL));
+                    }
+                    if icon_button(ui, &icons::HELP, tr(i18n::HELP)).clicked() {
+                        self.prefs.show_section(Section::Help);
                     }
                     if icon_button(ui, &icons::KEYBOARD, tr(i18n::SHORTCUTS)).clicked() {
                         self.shortcuts_open = true;
@@ -938,6 +952,10 @@ impl Shell {
                 if ui.button(tr(i18n::CLOSE)).clicked() {
                     close = true;
                 }
+                if ui.button(tr(i18n::HELP)).clicked() {
+                    self.prefs.show_section(Section::Help);
+                    close = true;
+                }
             });
         });
         if close || modal.should_close() {
@@ -1036,6 +1054,8 @@ const SHORTCUTS: &[(&str, thunderapi_core::Text)] = &[
     ("Ctrl+Enter", i18n::SHORTCUT_SEND),
     ("Ctrl+S", i18n::SHORTCUT_SAVE),
     ("Ctrl+N", i18n::SHORTCUT_NEW_REQUEST),
+    ("Ctrl+K / Ctrl+P", i18n::SHORTCUT_FIND_REQUEST),
+    ("Ctrl+F", i18n::SHORTCUT_SEARCH_RESPONSE),
     ("Ctrl+W", i18n::SHORTCUT_CLOSE_TAB),
     ("Ctrl+Tab / Ctrl+Shift+Tab", i18n::SHORTCUT_TABS),
     ("Ctrl+O", i18n::SHORTCUT_OPEN),
@@ -1069,6 +1089,7 @@ fn load_logo(ctx: &Context) -> Option<TextureHandle> {
 mod tests {
     use super::*;
     use crate::collection::Page;
+    use crate::preferences::Section as Section_;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use thunderapi_collection::model::Request;
@@ -1175,6 +1196,273 @@ mod tests {
         settle(&mut h, |s| !s.tabs[0].dirty());
         let file = std::fs::read_to_string(root.join("List products.yml")).unwrap();
         assert!(file.contains("/products?page=2"), "{file}");
+    }
+
+    /// A server that answers every request with what `answer` says of its first line.
+    fn server(answer: fn(&str) -> (&'static str, String)) -> String {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                let _ = reader.read_line(&mut first);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
+                let (kind, text) = answer(&first);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    text.len()
+                );
+            }
+        });
+        address
+    }
+
+    /// The window with a collection of these requests, the first one open.
+    fn with_requests(
+        config: &Path,
+        dir: &Path,
+        requests: Vec<Request>,
+    ) -> Harness<'static, Option<Shell>> {
+        let root = dir.join("api");
+        let mut c = tree::create(&root, "Api").unwrap();
+        let ids: Vec<String> = requests
+            .into_iter()
+            .map(|r| c.create_request("", r).unwrap())
+            .collect();
+        let mut h = harness(config);
+        shell(&mut h).open_collection(&root);
+        settle(&mut h, |s| {
+            s.tabs.first().is_some_and(|t| t.collection.is_some())
+        });
+        shell(&mut h).tabs[0].open_request(&ids[0]);
+        h.run_steps(3);
+        h
+    }
+
+    fn page<'a>(
+        h: &'a mut Harness<'_, Option<Shell>>,
+    ) -> &'a mut crate::collection::request::RequestTab {
+        let tab = &mut shell(h).tabs[0];
+        let at = tab.active.unwrap();
+        match &mut tab.pages[at] {
+            Page::Request(r) => r,
+            _ => panic!("it isn't a request"),
+        }
+    }
+
+    fn sent(s: &Shell) -> bool {
+        matches!(&s.tabs[0].pages[0], Page::Request(r) if !r.busy() && r.outcome.is_some())
+    }
+
+    #[test]
+    fn a_request_is_sent_and_its_answer_searched_and_kept() {
+        let config = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let base = server(|_| {
+            let list: Vec<String> = (0..300).map(|i| format!("{{\"id\":{i}}}")).collect();
+            (
+                "application/json",
+                format!("{{\"items\":[{}]}}", list.join(",")),
+            )
+        });
+        let request = Request::new("List", "GET", format!("{base}/items?key=s3cret"));
+        let mut h = with_requests(config.path(), dir.path(), vec![request]);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+        h.run_steps(2);
+        settle(&mut h, sent);
+        h.get_by_label("200 OK");
+        h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+        h.run_steps(3);
+        h.event(egui::Event::Text("\"ID\": 29".into()));
+        h.run_steps(3);
+        h.get_by_label("1/11");
+        h.get_by_label(tr(i18n::NEXT)).click();
+        h.run_steps(3);
+        h.get_by_label("2/11");
+        // The history stays for the next time, without what may be secret.
+        shell(&mut h).shutdown();
+        drop(h);
+        let session = std::fs::read_dir(config.path())
+            .unwrap()
+            .filter_map(|e| std::fs::read_to_string(e.unwrap().path()).ok())
+            .collect::<String>();
+        assert!(session.contains("/items"), "{session}");
+        assert!(!session.contains("s3cret"), "{session}");
+        let h = harness(config.path());
+        assert_eq!(h.state().as_ref().unwrap().tabs[0].history.len(), 1);
+    }
+
+    #[test]
+    fn questions_are_asked_before_sending() {
+        let config = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let base = server(|line| ("text/plain", line.to_owned()));
+        let request = Request::new("Ask", "GET", format!("{base}/{{{{?User id}}}}"));
+        let mut h = with_requests(config.path(), dir.path(), vec![request]);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+        h.run_steps(3);
+        h.get_by_label("User id");
+        h.event(egui::Event::Text("42".into()));
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        settle(&mut h, sent);
+        let body = page(&mut h)
+            .outcome
+            .as_ref()
+            .unwrap()
+            .response
+            .as_ref()
+            .unwrap()
+            .text();
+        assert!(body.starts_with("GET /42 "), "{body}");
+    }
+
+    #[test]
+    fn a_new_request_is_written_with_the_keyboard() {
+        let config = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let first = Request::new("One", "GET", "https://x.test");
+        let mut h = with_requests(config.path(), dir.path(), vec![first]);
+        shell(&mut h).settings.max_redirects = 3;
+        h.key_press_modifiers(Modifiers::COMMAND, Key::N);
+        h.run_steps(3);
+        h.event(egui::Event::Text("Two".into()));
+        h.run_steps(2);
+        // The second field can be written too.
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+        h.event(egui::Event::Text("https://x.test/two".into()));
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        settle(&mut h, |s| s.tabs[0].pages.len() == 2);
+        let r = &page(&mut h).draft;
+        assert_eq!(
+            (r.name.as_str(), r.url.as_str()),
+            ("Two", "https://x.test/two")
+        );
+        assert_eq!(r.settings.max_redirects, 3);
+    }
+
+    #[test]
+    fn a_request_is_found_by_its_name() {
+        let config = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let requests = ["Uno", "Petición dos", "Tres"]
+            .map(|name| Request::new(name, "GET", "https://x.test"))
+            .to_vec();
+        let mut h = with_requests(config.path(), dir.path(), requests);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+        h.run_steps(3);
+        h.event(egui::Event::Text("PETICION".into()));
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(4);
+        assert_eq!(page(&mut h).draft.name, "Petición dos");
+        assert!(shell(&mut h).tabs[0].dialog.is_none());
+    }
+
+    #[test]
+    fn variables_are_completed_while_writing() {
+        let config = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut request = Request::new("One", "GET", "");
+        request.vars = ["baseUrl", "basePath"]
+            .map(|n| thunderapi_collection::Variable::new(n, "x"))
+            .to_vec();
+        let mut h = with_requests(config.path(), dir.path(), vec![request]);
+        h.get_all_by_role(egui::accesskit::Role::TextInput)
+            .find(|n| n.rect().width() > 300.0 && n.rect().top() < 200.0)
+            .unwrap()
+            .click();
+        h.run_steps(3);
+        for text in ["{{", "bas"] {
+            h.event(egui::Event::Text(text.into()));
+            h.run_steps(3);
+        }
+        h.key_press(Key::ArrowDown);
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        h.event(egui::Event::Text("/a".into()));
+        h.run_steps(2);
+        assert_eq!(page(&mut h).draft.url, "{{baseUrl}}/a");
+        assert!(!page(&mut h).busy(), "Enter chose, it didn't send");
+    }
+
+    #[test]
+    fn every_page_draws_in_a_small_window() {
+        let config = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut one = Request::new("One", "POST", "https://x.test/:id?a=1");
+        one.body = thunderapi_collection::Body::Json("{\"a\": {{b}}}".into());
+        let socket = Request::websocket("Socket", "wss://x.test");
+        let mut h = with_requests(config.path(), dir.path(), vec![one, socket]);
+        h.set_size(egui::vec2(640.0, 420.0));
+        use crate::collection::dialogs::Dialog;
+        use crate::collection::request::Section;
+        for section in [
+            Section::Params,
+            Section::Body,
+            Section::Headers,
+            Section::Auth,
+            Section::Vars,
+            Section::Script,
+            Section::Assert,
+            Section::Tests,
+            Section::Docs,
+            Section::Settings,
+        ] {
+            page(&mut h).section = section;
+            h.run_steps(2);
+        }
+        shell(&mut h).tabs[0].open_request("Socket.yml");
+        h.run_steps(3);
+        h.get_by_label(tr(i18n::CONNECT));
+        shell(&mut h).tabs[0].open_runner("");
+        h.run_steps(3);
+        shell(&mut h).tabs[0].open_folder_settings("");
+        h.run_steps(3);
+        shell(&mut h).tabs[0].open_compare(None);
+        h.run_steps(3);
+        let empty = String::new;
+        for dialog in [
+            Dialog::new_request(""),
+            Dialog::find(),
+            Dialog::Cookies { filter: empty() },
+            Dialog::Variables { filter: empty() },
+            Dialog::Method {
+                key: 1,
+                text: empty(),
+            },
+        ] {
+            shell(&mut h).tabs[0].dialog = Some(dialog);
+            h.run_steps(3);
+            assert!(shell(&mut h).tabs[0].dialog.is_some());
+        }
+        shell(&mut h).tabs[0].dialog = None;
+        for section in [Section_::Network, Section_::Variables, Section_::Scripts] {
+            shell(&mut h).prefs.show_section(section);
+            h.run_steps(3);
+        }
     }
 
     /// The window with these collections in the list.
@@ -1290,5 +1578,15 @@ mod tests {
         h.run_steps(3);
         assert!(shell(&mut h).tabs.is_empty());
         h.get_by_label_contains(tr(i18n::LEGACY_BRUNO));
+    }
+
+    #[test]
+    fn the_help_is_one_click_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = harness(dir.path());
+        h.run_steps(3);
+        h.get_by_label(tr(i18n::HELP)).click();
+        h.run_steps(3);
+        h.get_by_label(tr(i18n::HELP_INTRO));
     }
 }

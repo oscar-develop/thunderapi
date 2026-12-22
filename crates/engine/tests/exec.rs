@@ -22,6 +22,8 @@ fn context(root: &std::path::Path) -> Context {
             verify_tls: true,
             ..http::ClientConfig::default()
         },
+        certificates: Vec::new(),
+        live: None,
         jar: Some(http::new_jar()),
         tokens: oauth2::new_tokens(),
         browser: Arc::new(|_| {}),
@@ -283,4 +285,200 @@ async fn the_runner_follows_scripts() {
         },
     );
     assert_eq!(excluded.len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn redirects_to_another_server_leave_the_credentials() {
+    let server = support::start().await;
+    let other = support::start().await;
+    let port = other.base.rsplit(':').next().unwrap().to_owned();
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = collection(dir.path(), &server.base);
+    let mut r = Request::new("Go", "GET", format!("{{{{base}}}}/to/{port}"));
+    r.auth = Auth::new("apikey");
+    r.auth.set_field("key", "X-Api-Key");
+    r.auth.set_field("value", "k3y");
+    r.headers = vec![
+        KeyValue::new("Cookie", "own=1"),
+        KeyValue::new("Authorization", "Bearer t"),
+    ];
+    r.settings.forward_auth = false;
+    let id = c.create_request("", r.clone()).unwrap();
+    let ctx = context(dir.path());
+    let echo = |o: &exec::Outcome| o.response.as_ref().unwrap().json().unwrap()["headers"].clone();
+    let headers = echo(&send(&c, &id, &mut vars_for(&c), &ctx).await);
+    for gone in ["cookie", "authorization", "x-api-key"] {
+        assert!(headers[gone].is_null(), "{gone}: {headers}");
+    }
+    // Back in the same server they stay.
+    r.name = "Same".into();
+    r.url = "{{base}}/redirect".into();
+    let id = c.create_request("", r).unwrap();
+    let headers = echo(&send(&c, &id, &mut vars_for(&c), &ctx).await);
+    assert_eq!(headers["x-api-key"], "k3y");
+    assert_eq!(headers["authorization"], "Bearer t");
+    assert_eq!(headers["cookie"], "own=1");
+    let head = Request::new("Head", "HEAD", "{{base}}/set-303");
+    let id = c.create_request("", head).unwrap();
+    let o = send(&c, &id, &mut vars_for(&c), &ctx).await;
+    assert!(o.response.unwrap().body.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_url_in_the_query_and_no_scheme() {
+    let server = support::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = collection(dir.path(), &server.base);
+    let host = server.base.trim_start_matches("http://");
+    let mut r = Request::new("Q", "GET", format!("{host}/:what?to=http://x.test/:what"));
+    r.params = vec![thunderapi_collection::Param {
+        name: "what".into(),
+        value: "echo".into(),
+        kind: thunderapi_collection::ParamKind::Path,
+        enabled: true,
+        description: String::new(),
+    }];
+    let id = c.create_request("", r).unwrap();
+    let o = send(&c, &id, &mut vars_for(&c), &context(dir.path())).await;
+    let body = o.response.expect("a response").json().unwrap();
+    assert_eq!(body["query"], "to=http://x.test/:what");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_is_seen_while_it_comes_and_kept_when_stopped() {
+    let server = support::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = collection(dir.path(), &server.base);
+    let mut r = Request::new("Events", "GET", "{{base}}/events");
+    // The limit is for the answer to start, not for the stream.
+    r.settings.timeout = thunderapi_collection::Setting::Set(400);
+    let id = c.create_request("", r).unwrap();
+    let mut ctx = context(dir.path());
+    let live = http::Live::default();
+    ctx.live = Some(live.clone());
+    let cancel = ctx.cancel.clone();
+    let seen = live.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert!(
+            http::sse_events(
+                &String::from_utf8_lossy(&seen.lock().unwrap().stream),
+                false
+            )
+            .len()
+                > 3
+        );
+        cancel.cancel();
+    });
+    let o = send(&c, &id, &mut vars_for(&c), &ctx).await;
+    let response = o.response.expect("what arrived");
+    assert!(response.stopped);
+    let events = http::sse_events(&response.text(), false);
+    assert!(events.len() > 8, "{}", events.len());
+    assert_eq!(events[2].data, "{\"n\":2}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_websocket_talks_both_ways() {
+    use thunderapi_engine::ws::{self, Command};
+    let server = support::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let c = collection(dir.path(), &server.base);
+    let mut r = Request::new(
+        "Chat",
+        "GET",
+        server.base.replace("http://", "ws://") + "/ws",
+    );
+    r.auth = Auth::new("bearer");
+    r.auth.set_field("token", "{{t}}");
+    let plan = prepare::plan(&c, "", r.clone());
+    let mut vars = vars_for(&c);
+    vars.set_runtime("t", "abc".into());
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tx.send(Command::Send("one".into())).unwrap();
+    tx.send(Command::Send("bye".into())).unwrap();
+    let mut events = Vec::new();
+    ws::run(
+        &plan,
+        &mut vars,
+        &context(dir.path()),
+        Duration::ZERO,
+        rx,
+        &mut |e| events.push(e),
+    )
+    .await;
+    assert!(
+        matches!(events[0], ws::Event::Connected { .. }),
+        "{events:?}"
+    );
+    assert!(events.contains(&ws::Event::Received("hello Bearer abc".into())));
+    assert!(events.contains(&ws::Event::Received("echo one".into())));
+    assert!(
+        matches!(events.last(), Some(ws::Event::Closed { error: false, .. })),
+        "{events:?}"
+    );
+    // A server that doesn't speak it.
+    r.url = "{{base}}/echo".into();
+    let plan = prepare::plan(&c, "", r);
+    let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut events = Vec::new();
+    ws::run(
+        &plan,
+        &mut vars,
+        &context(dir.path()),
+        Duration::ZERO,
+        rx,
+        &mut |e| events.push(e),
+    )
+    .await;
+    assert!(
+        matches!(&events[..], [ws::Event::Closed { error: true, reason }] if reason.contains("200")),
+        "{events:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn questions_are_asked_and_missing_variables_found_everywhere() {
+    let server = support::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = collection(dir.path(), &server.base);
+    let mut r = Request::new("Ask", "POST", "{{base}}/echo?u={{?User name}}");
+    r.body = Body::Json("{\"a\": \"{{inBody}}\", \"b\": {{?Age}}}".into());
+    r.auth = Auth::new("bearer");
+    r.auth.set_field("token", "{{inAuth}}");
+    let id = c.create_request("", r.clone()).unwrap();
+    let plan = prepare::plan(&c, &id, r);
+    let mut vars = vars_for(&c);
+    assert_eq!(prepare::questions(&plan, &vars), ["Age", "User name"]);
+    let mut ctx = context(dir.path());
+    let o = exec::execute(&plan, &mut vars, &ctx).await;
+    assert!(o.error.unwrap().contains("{{?Age}}"));
+    ctx.mode = "runner".into();
+    assert!(exec::execute(&plan, &mut vars, &ctx).await.skipped);
+    vars.answers = vec![
+        ("Age".into(), "4".into()),
+        ("User name".into(), "ana".into()),
+    ];
+    let o = exec::execute(&plan, &mut vars, &ctx).await;
+    assert_eq!(o.missing, ["inAuth", "inBody"]);
+    let echo = o.response.unwrap().json().unwrap();
+    assert_eq!(echo["query"], "u=ana");
+    assert!(echo["body"].as_str().unwrap().contains("\"b\": 4"));
+}
+
+#[test]
+fn certificates_go_to_their_servers() {
+    let rule = |host: &str| exec::CertRule {
+        host: host.into(),
+        cert: http::ClientCert::Pem {
+            cert: "c.pem".into(),
+            key: "k.pem".into(),
+        },
+    };
+    assert!(rule("api.test").matches("https://api.test/x"));
+    assert!(!rule("api.test").matches("https://evil-api.test/x"));
+    assert!(rule("*.test").matches("https://api.test:8443/x"));
+    assert!(!rule("*.test").matches("https://apitest/x"));
+    assert!(rule("api.test:8443").matches("https://api.test:8443/"));
+    assert!(!rule("api.test:8443").matches("https://api.test/"));
 }

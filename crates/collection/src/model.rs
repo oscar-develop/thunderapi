@@ -454,6 +454,8 @@ pub struct RequestSettings {
     pub forward_auth: bool,
     /// Headers not to send even if the folder or the collection add them.
     pub omit_headers: Vec<String>,
+    /// WebSocket only: how often a ping is sent, in milliseconds; 0, never.
+    pub keep_alive: u64,
 }
 
 impl Default for RequestSettings {
@@ -465,6 +467,7 @@ impl Default for RequestSettings {
             max_redirects: 5,
             forward_auth: true,
             omit_headers: Vec::new(),
+            keep_alive: 0,
         }
     }
 }
@@ -474,6 +477,8 @@ pub enum RequestKind {
     #[default]
     Http,
     Graphql,
+    /// A connection that stays open: its messages are in [`Request::messages`].
+    Websocket,
 }
 
 impl RequestKind {
@@ -481,8 +486,19 @@ impl RequestKind {
         match self {
             RequestKind::Http => "http",
             RequestKind::Graphql => "graphql",
+            RequestKind::Websocket => "websocket",
         }
     }
+}
+
+/// A message kept in a WebSocket request, to send it when wanted.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WsMessage {
+    pub title: String,
+    /// `text`, `json`, `xml`: how it is edited.
+    pub kind: String,
+    pub data: String,
+    pub selected: bool,
 }
 
 /// A request of the collection.
@@ -507,6 +523,8 @@ pub struct Request {
     pub docs: String,
     /// Saved examples (from imports or Bruno). Kept, shown and sent like the request.
     pub examples: Vec<Example>,
+    /// Only in WebSocket requests.
+    pub messages: Vec<WsMessage>,
 }
 
 impl Request {
@@ -517,6 +535,17 @@ impl Request {
             url: url.into(),
             auth: Auth::Inherit,
             ..Self::default()
+        }
+    }
+
+    pub fn websocket(name: impl Into<String>, url: impl Into<String>) -> Self {
+        Self {
+            kind: RequestKind::Websocket,
+            messages: vec![WsMessage {
+                kind: "json".into(),
+                ..WsMessage::default()
+            }],
+            ..Self::new(name, "GET", url)
         }
     }
 

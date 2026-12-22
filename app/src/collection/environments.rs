@@ -24,6 +24,9 @@ pub enum Result {
         old: Option<Environment>,
     },
     Delete(Environment),
+    /// See the variables in use, or the cookies.
+    Variables,
+    Cookies,
 }
 
 pub struct EnvEditor {
@@ -74,7 +77,7 @@ impl EnvEditor {
     pub fn show(&mut self, ctx: &egui::Context, secrets: &mut HashMap<String, String>) -> Result {
         let mut result = Result::Open;
         let modal = dialog(ctx, "environments").show(ctx, |ui| {
-            ui.set_width(860.0);
+            ui.set_width(860.0_f32.min(ctx.content_rect().width() - 80.0));
             ui.set_min_height(460.0_f32.min(theme::dialog_height(ctx, 80.0)));
             let p = palette(ui);
             ui.horizontal(|ui| {
@@ -82,6 +85,14 @@ impl EnvEditor {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button(tr(i18n::CLOSE)).clicked() {
                         result = Result::Close;
+                    }
+                    if !self.dirty() {
+                        if ui.button(tr(i18n::COOKIES)).clicked() {
+                            result = Result::Cookies;
+                        }
+                        if ui.button(tr(i18n::VARIABLES_IN_USE)).clicked() {
+                            result = Result::Variables;
+                        }
                     }
                 });
             });
@@ -120,7 +131,7 @@ impl EnvEditor {
                     {
                         let mut copy = draft.clone();
                         let old = copy.name.clone();
-                        copy.name = unique(&self.envs, &format!("{old} copy"));
+                        copy.name = unique(&self.envs, &format!("{old} {}", tr(i18n::COPY_SUFFIX)));
                         for v in copy.variables.iter().filter(|v| v.secret) {
                             if let Some(value) =
                                 secrets.get(&send::local_key(&old, &v.name)).cloned()

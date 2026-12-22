@@ -28,6 +28,8 @@ pub struct Vars {
     pub environment_name: String,
     /// OAuth 2.0 tokens for `{{$oauth2.<credentials id>.access_token}}`, keyed `id.field`.
     pub oauth2: Vec<(String, String)>,
+    /// Answers to `{{?Question}}`, for this request only.
+    pub answers: Vec<(String, String)>,
 }
 
 fn last<'a>(list: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -127,6 +129,9 @@ impl Vars {
         }
         if let Some(key) = name.strip_prefix("$oauth2.") {
             return last(&self.oauth2, key).map(str::to_owned);
+        }
+        if let Some(question) = name.strip_prefix('?') {
+            return last(&self.answers, question.trim()).map(str::to_owned);
         }
         if let Some(dynamic) = name.strip_prefix('$') {
             return dynamic::value(dynamic);

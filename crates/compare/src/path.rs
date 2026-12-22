@@ -145,6 +145,20 @@ impl Pattern {
         walk(&self.steps, &path.0, false)
     }
 
+    /// Whether it points at one place at most: no `*` nor `..`.
+    pub fn single(&self) -> bool {
+        self.steps
+            .iter()
+            .all(|s| matches!(s, Step::Key(_) | Step::Index(_)))
+    }
+
+    /// The values of a document it points at, in their order.
+    pub fn select<'a>(&self, value: &'a serde_json::Value) -> Vec<&'a serde_json::Value> {
+        let mut out = Vec::new();
+        select(&self.steps, value, &mut out);
+        out
+    }
+
     /// The pattern points exactly at this path.
     pub fn matches(&self, path: &Path) -> bool {
         walk(&self.steps, &path.0, true)
@@ -155,6 +169,54 @@ fn seg_is_key(seg: &Seg, name: &str) -> bool {
     match seg {
         Seg::Key(k) => k == name,
         Seg::Index(i) => name.parse::<usize>().ok() == Some(*i),
+    }
+}
+
+fn children(value: &serde_json::Value) -> Vec<&serde_json::Value> {
+    match value {
+        serde_json::Value::Array(list) => list.iter().collect(),
+        serde_json::Value::Object(map) => map.values().collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn select<'a>(steps: &[Step], value: &'a serde_json::Value, out: &mut Vec<&'a serde_json::Value>) {
+    let Some((step, rest)) = steps.split_first() else {
+        out.push(value);
+        return;
+    };
+    match step {
+        Step::Key(k) => {
+            let found = match value {
+                serde_json::Value::Array(list) => k.parse::<usize>().ok().and_then(|i| list.get(i)),
+                other => other.get(k),
+            };
+            if let Some(v) = found {
+                select(rest, v, out);
+            }
+        }
+        Step::Index(i) => {
+            if let Some(v) = value.get(*i) {
+                select(rest, v, out);
+            }
+        }
+        Step::Any => children(value)
+            .into_iter()
+            .for_each(|v| select(rest, v, out)),
+        Step::Deep(k) => {
+            if let Some(v) = value.get(k) {
+                select(rest, v, out);
+            }
+            for v in children(value) {
+                select(steps, v, out);
+            }
+        }
+        Step::DeepAny => {
+            for v in children(value) {
+                select(rest, v, out);
+                select(steps, v, out);
+            }
+        }
     }
 }
 
@@ -212,6 +274,25 @@ mod tests {
         }
         assert!(Pattern::parse("$.a[").is_err());
         assert!(Pattern::parse("$.a[?(@.x)]").is_err());
+    }
+
+    #[test]
+    fn selecting() {
+        let doc: serde_json::Value = serde_json::from_str(
+            r#"{"items":[{"id":1,"sub":{"id":2}},{"id":3}],"id":0,"a b":{"c":true}}"#,
+        )
+        .unwrap();
+        let get = |p: &str| {
+            let found = Pattern::parse(p).unwrap();
+            serde_json::to_string(&found.select(&doc)).unwrap()
+        };
+        assert_eq!(get("$.items[*].id"), "[1,3]");
+        assert_eq!(get("$..id"), "[0,1,2,3]");
+        assert_eq!(get("$.items[1].id"), "[3]");
+        assert_eq!(get("$['a b'].c"), "[true]");
+        assert_eq!(get("$.nope"), "[]");
+        assert!(Pattern::parse("$.items[0]").unwrap().single());
+        assert!(!Pattern::parse("$..id").unwrap().single());
     }
 
     #[test]

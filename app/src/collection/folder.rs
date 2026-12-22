@@ -197,6 +197,7 @@ impl FolderPage {
                         fields::key_values(
                             ui,
                             &format!("fh{key}"),
+                            tr(i18n::HEADERS),
                             &mut defaults.headers,
                             names,
                             tr(i18n::ADD_HEADER),

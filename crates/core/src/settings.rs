@@ -22,6 +22,25 @@ pub enum ResponseLayout {
     Below,
 }
 
+/// A client certificate (mTLS), as PEM files, and the server it is for.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClientCert {
+    /// `api.example.com`, `*.example.com` or with `:port`.
+    pub host: String,
+    pub cert: String,
+    pub key: String,
+}
+
+/// A variable every collection sees. Not for secrets: it is kept in the settings file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlobalVar {
+    pub name: String,
+    pub value: String,
+    pub enabled: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -36,6 +55,7 @@ pub struct Settings {
 
     /// Default time limit of a request, in milliseconds; 0, none.
     pub timeout_ms: u64,
+    /// New requests start with these two; each one keeps its own.
     pub follow_redirects: bool,
     pub max_redirects: u32,
     /// Check TLS certificates. Turning it off is shown in the status bar all the time.
@@ -54,6 +74,8 @@ pub struct Settings {
     pub ca_files: Vec<String>,
     /// Keep the default authorities as well as the extra ones.
     pub keep_default_ca: bool,
+    pub client_certs: Vec<ClientCert>,
+    pub globals: Vec<GlobalVar>,
 
     pub response_layout: ResponseLayout,
     /// Wrap long lines in the body editors and the response.
@@ -64,6 +86,9 @@ pub struct Settings {
     pub history_limit: u32,
     /// Keep the bodies of the responses in the history.
     pub history_bodies: bool,
+    /// Remember the history when ThunderAPI closes: what was sent and its result, never headers
+    /// nor bodies.
+    pub history_saved: bool,
     /// Largest capture body, in megabytes.
     pub capture_limit_mb: u32,
     /// Headers hidden in captures and history, besides the usual ones.
@@ -99,11 +124,14 @@ impl Default for Settings {
             system_proxy: true,
             ca_files: Vec::new(),
             keep_default_ca: true,
+            client_certs: Vec::new(),
+            globals: Vec::new(),
             response_layout: ResponseLayout::Right,
             wrap_lines: true,
             confirm_unsaved: true,
             history_limit: 500,
             history_bodies: true,
+            history_saved: true,
             capture_limit_mb: 16,
             redact_headers: Vec::new(),
             script_timeout_ms: 10_000,

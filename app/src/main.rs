@@ -3,6 +3,7 @@
 
 mod collection;
 mod devtools;
+mod help;
 mod highlight;
 mod home;
 mod i18n;

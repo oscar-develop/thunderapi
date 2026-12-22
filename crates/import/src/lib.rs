@@ -5,6 +5,7 @@
 //! of the imported files is run: not cURL commands, not scripts, not commands of the system.
 
 pub mod har;
+pub mod http_file;
 pub mod insomnia;
 pub mod openapi;
 pub mod postman;
@@ -84,6 +85,7 @@ pub enum Format {
     OpenApi,
     Har,
     Curl,
+    HttpFile,
 }
 
 impl Format {
@@ -95,6 +97,7 @@ impl Format {
             Format::OpenApi => "OpenAPI / Swagger",
             Format::Har => "HAR",
             Format::Curl => "cURL",
+            Format::HttpFile => ".http",
         }
     }
 }
@@ -119,6 +122,9 @@ pub fn detect(text: &str) -> Result<(Format, Json), ImportError> {
     }
     if trimmed.starts_with("meta {") || trimmed.contains("\nmeta {") {
         return Err(ImportError::LegacyBruno);
+    }
+    if http_file::looks_like(trimmed) {
+        return Ok((Format::HttpFile, Json::Null));
     }
     let doc = parse_document(text)?;
     let has = |k: &str| doc.get(k).is_some();
@@ -172,6 +178,7 @@ pub fn import(text: &str) -> Result<Imported, ImportError> {
         Format::OpenApi => openapi::import(&doc)?,
         Format::Har => har::import(&doc)?,
         Format::Curl => curl(text)?,
+        Format::HttpFile => http_file::import(text.trim_start_matches('\u{feff}')),
     };
     imported.report.format = format.label().into();
     imported.count();

@@ -14,7 +14,9 @@ use thunderapi_collection::{Auth, Scripts};
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::{Followup, digest_answer};
-use crate::http::{self, ClientConfig, Clients, Jar, OutBody, Outgoing, Response};
+use crate::http::{
+    self, ClientCert, ClientConfig, Clients, HttpError, Jar, OutBody, Outgoing, Response,
+};
 use crate::oauth2::{self, Browser, Tokens};
 use crate::prepare::{self, Draft, FinishOptions, Plan};
 use crate::script::{
@@ -32,6 +34,10 @@ pub type RunRequest = Arc<dyn Fn(&str) -> Result<Json, String> + Send + Sync>;
 pub struct Context {
     pub clients: Arc<Clients>,
     pub client_config: ClientConfig,
+    /// Client certificates, by server; the first that matches is used.
+    pub certificates: Vec<CertRule>,
+    /// Where the window looks at how the request goes.
+    pub live: Option<http::Live>,
     pub jar: Option<Jar>,
     pub tokens: Tokens,
     pub browser: Browser,
@@ -47,6 +53,52 @@ pub struct Context {
     pub mode: String,
     pub collection_name: String,
     pub root: PathBuf,
+}
+
+/// A client certificate and the servers it is shown to: `api.example.com`, `*.example.com`,
+/// with `:port` or without.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CertRule {
+    pub host: String,
+    pub cert: ClientCert,
+}
+
+impl CertRule {
+    pub fn matches(&self, url: &str) -> bool {
+        let Ok(url) = url::Url::parse(url) else {
+            return false;
+        };
+        let host = url.host_str().unwrap_or_default().to_lowercase();
+        let rule = self.host.trim().to_lowercase();
+        let rule = rule.split_once("://").map_or(rule.as_str(), |(_, r)| r);
+        let rule = rule.trim_end_matches('/');
+        let (name, port) = match rule.rsplit_once(':') {
+            Some((name, port)) if port.chars().all(|c| c.is_ascii_digit()) => {
+                (name, port.parse::<u16>().ok())
+            }
+            _ => (rule, None),
+        };
+        if port.is_some() && port != url.port_or_known_default() {
+            return false;
+        }
+        match name.strip_prefix("*.") {
+            Some(domain) => host
+                .strip_suffix(domain)
+                .is_some_and(|rest| rest.ends_with('.')),
+            None => name == "*" || name == host,
+        }
+    }
+}
+
+impl Context {
+    /// The client for a server: the settings', with its certificate if there is one for it.
+    pub fn client(&self, url: &str) -> Result<reqwest::Client, HttpError> {
+        let mut config = self.client_config.clone();
+        if let Some(rule) = self.certificates.iter().find(|r| r.matches(url)) {
+            config.client_cert = Some(rule.cert.clone());
+        }
+        self.clients.get(&config)
+    }
 }
 
 /// What happened.
@@ -253,10 +305,7 @@ fn host_op(ctx: &Context, op: &str, arg: &Json) -> Result<Json, String> {
             } else {
                 ctx.default_timeout.max(Duration::from_secs(1))
             });
-            let client = ctx
-                .clients
-                .get(&ctx.client_config)
-                .map_err(|e| e.to_string())?;
+            let client = ctx.client(&out.url).map_err(|e| e.to_string())?;
             let response = ctx
                 .handle
                 .block_on(http::send(
@@ -382,6 +431,23 @@ pub async fn execute(plan: &Plan, vars: &mut Vars, ctx: &Context) -> Outcome {
     let mut outcome = Outcome::default();
     plan.fill_vars(vars);
     let mut draft = prepare::draft(plan);
+    if let Some(question) = prepare::missing(&draft, vars)
+        .into_iter()
+        .find(|n| n.starts_with('?'))
+    {
+        // Nobody to ask in a run.
+        let text = format!("{{{{{question}}}}} has to be asked before sending");
+        if ctx.mode == "runner" {
+            outcome.skipped = true;
+            outcome.logs.push(LogLine {
+                level: "info".into(),
+                text,
+            });
+        } else {
+            outcome.error = Some(text);
+        }
+        return outcome;
+    }
 
     // Before the request.
     let program = before_program(plan);
@@ -422,62 +488,28 @@ pub async fn execute(plan: &Plan, vars: &mut Vars, ctx: &Context) -> Outcome {
         return outcome;
     }
 
-    // OAuth 2.0.
-    let client = match ctx.clients.get(&ctx.client_config) {
-        Ok(c) => c,
+    outcome.missing = prepare::missing(&draft, vars).into_iter().collect();
+    let Ready {
+        client,
+        mut out,
+        followup,
+    } = match ready(&draft, vars, ctx).await {
+        Ok(r) => r,
         Err(e) => {
-            outcome.error = Some(e.to_string());
+            outcome.error = Some(e);
             return outcome;
         }
     };
-    let mut token = None;
-    let mut oauth_config = None;
-    if draft.auth.kind() == "oauth2" {
-        let config = oauth2::Config::read(&prepare::interpolate_auth(&draft.auth, vars));
-        let octx = oauth2::Context {
-            client: client.clone(),
-            tokens: ctx.tokens.clone(),
-            browser: ctx.browser.clone(),
-            cancel: ctx.cancel.clone(),
-            collection: ctx.root.to_string_lossy().into_owned(),
-        };
-        match oauth2::ensure(&config, &octx).await {
-            Ok(Some(t)) => {
-                vars.oauth2 = t.variables(&config.credentials_id);
-                token = Some(t);
-            }
-            Ok(None) => {}
-            Err(e) => {
-                outcome.error = Some(e.to_string());
-                return outcome;
-            }
-        }
-        oauth_config = Some(config);
-    }
-
-    // Send.
-    let mut missing = std::collections::BTreeSet::new();
-    let _ = vars.interpolate_with(&draft.url, &mut missing);
-    for (k, v) in &draft.headers {
-        let _ = vars.interpolate_with(k, &mut missing);
-        let _ = vars.interpolate_with(v, &mut missing);
-    }
-    outcome.missing = missing.into_iter().collect();
-    let options = FinishOptions {
-        default_timeout: ctx.default_timeout,
-        root: ctx.root.clone(),
-    };
-    let (mut out, followup) = match prepare::finish(&draft, vars, &options) {
-        Ok(x) => x,
-        Err(e) => {
-            outcome.error = Some(e.to_string());
-            return outcome;
-        }
-    };
-    if let (Some(config), Some(token)) = (&oauth_config, &token) {
-        oauth2::apply(config, token, &mut out);
-    }
-    let mut result = http::send(&client, &out, ctx.jar.as_ref(), ctx.limits, &ctx.cancel).await;
+    let live = ctx.live.as_ref();
+    let mut result = http::send_live(
+        &client,
+        &out,
+        ctx.jar.as_ref(),
+        ctx.limits,
+        &ctx.cancel,
+        live,
+    )
+    .await;
     if let (Followup::Digest { username, password }, Ok(r)) = (&followup, &result)
         && r.status == 401
         && let Some(challenge) = r
@@ -497,7 +529,15 @@ pub async fn execute(plan: &Plan, vars: &mut Vars, ctx: &Context) -> Outcome {
             &cnonce,
         ) {
             out.set_header("Authorization", answer);
-            result = http::send(&client, &out, ctx.jar.as_ref(), ctx.limits, &ctx.cancel).await;
+            result = http::send_live(
+                &client,
+                &out,
+                ctx.jar.as_ref(),
+                ctx.limits,
+                &ctx.cancel,
+                live,
+            )
+            .await;
         }
     }
     outcome.sent = Some(out);
@@ -537,6 +577,52 @@ pub async fn execute(plan: &Plan, vars: &mut Vars, ctx: &Context) -> Outcome {
     }
     outcome.response = Some(response);
     outcome
+}
+
+/// A request about to go out, and the client that sends it.
+pub(crate) struct Ready {
+    pub client: reqwest::Client,
+    pub out: Outgoing,
+    pub followup: Followup,
+}
+
+/// Replaces the variables and adds the authentication, asking for the OAuth 2.0 token first if
+/// it needs one.
+pub(crate) async fn ready(draft: &Draft, vars: &mut Vars, ctx: &Context) -> Result<Ready, String> {
+    let mut token = None;
+    if draft.auth.kind() == "oauth2" {
+        let config = oauth2::Config::read(&prepare::interpolate_auth(&draft.auth, vars));
+        let octx = oauth2::Context {
+            client: ctx
+                .client(&config.access_token_url)
+                .map_err(|e| e.to_string())?,
+            tokens: ctx.tokens.clone(),
+            browser: ctx.browser.clone(),
+            cancel: ctx.cancel.clone(),
+            collection: ctx.root.to_string_lossy().into_owned(),
+        };
+        if let Some(t) = oauth2::ensure(&config, &octx)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            vars.oauth2 = t.variables(&config.credentials_id);
+            token = Some((config, t));
+        }
+    }
+    let options = FinishOptions {
+        default_timeout: ctx.default_timeout,
+        root: ctx.root.clone(),
+    };
+    let (mut out, followup) = prepare::finish(draft, vars, &options).map_err(|e| e.to_string())?;
+    if let Some((config, token)) = &token {
+        oauth2::apply(config, token, &mut out);
+    }
+    let client = ctx.client(&out.url).map_err(|e| e.to_string())?;
+    Ok(Ready {
+        client,
+        out,
+        followup,
+    })
 }
 
 /// The draft of a plan with its authentication, to show "what will be sent" before sending.
