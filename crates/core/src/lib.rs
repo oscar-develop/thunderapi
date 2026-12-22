@@ -6,6 +6,7 @@
 pub mod collections;
 pub mod error;
 pub mod link;
+pub mod search;
 pub mod secrets;
 pub mod settings;
 pub mod storage;

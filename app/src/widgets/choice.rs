@@ -6,6 +6,7 @@ use eframe::egui::{
     AsIdSalt, Color32, Id, IdSalt, Key, Modifiers, Popup, PopupCloseBehavior, Response, Role,
     ScrollArea, Ui, WidgetInfo,
 };
+use thunderapi_core::search::fold;
 
 use super::controls;
 use crate::i18n::{self, tr};
@@ -28,11 +29,11 @@ struct Search {
 /// then names that start with it, then a word that starts with it, then names that contain it,
 /// and last the names that have its letters in order (`dcd` for `direccion.ciudad`).
 pub fn rank(label: &str, query: &str) -> Option<u8> {
-    let query = query.trim().to_lowercase();
+    let query = fold(query.trim());
     if query.is_empty() {
         return Some(0);
     }
-    let label = label.to_lowercase();
+    let label = fold(label);
     if label == query {
         Some(0)
     } else if label.starts_with(&query) {

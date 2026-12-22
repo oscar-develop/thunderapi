@@ -91,6 +91,8 @@ other systems, egui's own font is used.
 one asks first. Removing never deletes files. Folders stay collapsed between sessions; while there is a filter they are
 all shown open, so nothing it finds is hidden.
 
+**Searches ignore capitals and accents**, so `logistica` finds `Logística` (`search.rs` in the core).
+
 **In a narrow window the response goes under the request**, whatever the setting says: side by side, neither would be
 usable.
 

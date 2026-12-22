@@ -13,6 +13,7 @@ use thunderapi_collection::tree;
 use thunderapi_core::UiError;
 use thunderapi_core::collections::CollectionEntry;
 use thunderapi_core::link::Waker;
+use thunderapi_core::search::fold;
 use thunderapi_core::settings::Settings;
 use thunderapi_import::Imported;
 use tokio::sync::oneshot::{self, error::TryRecvError};
@@ -311,13 +312,13 @@ impl Home {
         button: &dyn Fn(&mut Ui, &icons::Icon, &str) -> egui::Response,
         out: &mut Vec<HomeOut>,
     ) {
-        let filter = self.filter.trim().to_lowercase();
+        let filter = fold(self.filter.trim());
         let filtering = !filter.is_empty();
         let matches = |c: &CollectionEntry| {
-            let path = c.path.display().to_string().to_lowercase();
+            let path = fold(&c.path.display().to_string());
             !filtering
-                || c.name.to_lowercase().contains(&filter)
-                || c.folder.to_lowercase().contains(&filter)
+                || fold(&c.name).contains(&filter)
+                || fold(&c.folder).contains(&filter)
                 || path.contains(&filter)
         };
         let folders: BTreeSet<&str> = collections.iter().map(|c| c.folder.as_str()).collect();

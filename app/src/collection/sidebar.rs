@@ -4,6 +4,7 @@
 use eframe::egui::{self, Align, Layout, RichText, Sense, Ui, vec2};
 use thunderapi_collection::tree::{Collection, Node, NodeKind};
 use thunderapi_collection::{Request, RequestKind};
+use thunderapi_core::search::fold;
 
 use super::dialogs::Dialog;
 use super::request::{method_color, method_short};
@@ -67,7 +68,7 @@ pub fn ui(tab: &mut CollectionTab, ui: &mut Ui, cx: &TabCx<'_>) {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                let filter = tab.filter.trim().to_lowercase();
+                let filter = fold(tab.filter.trim());
                 let root =
                     ui.interact(ui.max_rect(), ui.scope_id().with("tree-bg"), Sense::click());
                 controls::context_menu(&root, |ui| folder_menu(ui, "", &mut actions));
@@ -101,11 +102,11 @@ fn matches(node: &Node, filter: &str) -> bool {
     if filter.is_empty() {
         return true;
     }
-    if node.name.to_lowercase().contains(filter) {
+    if fold(&node.name).contains(filter) {
         return true;
     }
     if let Some(r) = node.request()
-        && r.url.to_lowercase().contains(filter)
+        && fold(&r.url).contains(filter)
     {
         return true;
     }
