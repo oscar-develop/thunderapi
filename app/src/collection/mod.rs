@@ -572,7 +572,9 @@ impl CollectionTab {
             }
             Msg::Compare { key, side, outcome } => {
                 if let Some(Page::Compare(c)) = self.pages.iter_mut().find(|p| p.key() == key) {
-                    c.arrived(side, *outcome);
+                    let mut redact = thunderapi_compare::capture::default_redact();
+                    redact.extend(cx.settings.redact_headers.iter().cloned());
+                    c.arrived(side, *outcome, &redact);
                 }
             }
             Msg::Captured(result) => match result {

@@ -1,5 +1,5 @@
-# Builds and tests on Windows, macOS and Linux. The engine's tests create repositories in
-# temporary folders with the runner's own git, so nothing else is needed.
+# Builds and tests on Windows, macOS and Linux. The engine's tests run their own local HTTP
+# servers, so they need no internet access and nothing else installed.
 name: CI
 
 on:
@@ -30,12 +30,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcursor-dev libxrandr-dev libxi-dev libx11-dev libgl1-mesa-dev libdbus-1-dev pkg-config
-      # The tests commit in temporary repositories: git needs an identity.
-      - name: Git identity
-        run: |
-          git config --global user.name "CI"
-          git config --global user.email "ci@example.com"
-          git config --global init.defaultBranch main
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets
       - run: cargo test --workspace

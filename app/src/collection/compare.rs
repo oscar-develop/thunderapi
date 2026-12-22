@@ -99,7 +99,8 @@ impl ComparePage {
         token
     }
 
-    pub fn arrived(&mut self, side: usize, outcome: Outcome) {
+    /// A live side came back. Sensitive headers are hidden here too: the report can be copied.
+    pub fn arrived(&mut self, side: usize, outcome: Outcome, redact: &[String]) {
         let cfg = &self.sides[side];
         let label = format!(
             "{} · {}",
@@ -111,7 +112,7 @@ impl ComparePage {
             }
         );
         if let Some(slot) = self.results.get_mut(side) {
-            *slot = Some(send::side(&label, &outcome));
+            *slot = Some(send::side(&label, &outcome).sanitized(redact, usize::MAX));
         }
         self.pending = self.pending.saturating_sub(1);
         if self.pending == 0 {
