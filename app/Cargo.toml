@@ -1,0 +1,44 @@
+[package]
+name = "thunderapi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+description = "ThunderAPI: a fast native API client"
+
+[dependencies]
+thunderapi-core.workspace = true
+thunderapi-collection.workspace = true
+thunderapi-engine.workspace = true
+thunderapi-compare.workspace = true
+thunderapi-import.workspace = true
+anyhow.workspace = true
+eframe.workspace = true
+env_logger.workspace = true
+image.workspace = true
+jiff.workspace = true
+log.workspace = true
+reqwest.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+syntect.workspace = true
+sys-locale.workspace = true
+two-face.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+egui_kittest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

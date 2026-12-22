@@ -1,0 +1,34 @@
+info:
+  name: List posts
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{postsUrl}}/posts?userId=1"
+  params:
+    - name: userId
+      value: "1"
+      type: query
+  auth: none
+
+runtime:
+  actions:
+    - type: set-variable
+      phase: after-response
+      selector:
+        expression: res.body[0].id
+        method: jsonq
+      variable:
+        name: postId
+        scope: runtime
+  assertions:
+    - expression: res.body.length
+      operator: eq
+      value: "10"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5

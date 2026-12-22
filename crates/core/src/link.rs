@@ -122,6 +122,15 @@ impl<C, E> WorkerLink<C, E> {
         self.commands.try_recv().ok()
     }
 
+    /// Like [`Self::try_recv`], but tells a closed connection apart from an empty one.
+    pub fn try_next(&mut self) -> Result<Option<Request<C>>, Closed> {
+        match self.commands.try_recv() {
+            Ok(r) => Ok(Some(r)),
+            Err(mpsc::error::TryRecvError::Empty) => Ok(None),
+            Err(mpsc::error::TryRecvError::Disconnected) => Err(Closed),
+        }
+    }
+
     pub fn emitter(&self) -> Emitter<E> {
         self.emitter.clone()
     }

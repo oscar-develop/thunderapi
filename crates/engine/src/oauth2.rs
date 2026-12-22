@@ -451,11 +451,11 @@ async fn token_request(
             _ => params.push((x.name.clone(), x.value.clone())),
         }
     }
-    let mut form = url::form_urlencoded::Serializer::new(String::new());
-    for (k, v) in &params {
-        form.append_pair(k, v);
-    }
-    out.body = OutBody::Bytes(Bytes::from(form.finish()));
+    // The serializer is not Send: it must be gone before the `.await`.
+    let form = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(&params)
+        .finish();
+    out.body = OutBody::Bytes(Bytes::from(form));
     let response = http::send(&ctx.client, &out, None, Limits::default(), &ctx.cancel)
         .await
         .map_err(|e| err(format!("{url}: {e}")))?;

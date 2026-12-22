@@ -1,0 +1,34 @@
+info:
+  name: Get with query
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{baseUrl}}/get?city=Girona&page=1"
+  params:
+    - name: city
+      value: Girona
+      type: query
+    - name: page
+      value: "1"
+      type: query
+  auth: inherit
+
+runtime:
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: "200"
+  scripts:
+    - type: tests
+      code: |-
+        test("echoes the query", () => {
+          expect(res.body.args.city).to.equal("Girona");
+        });
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5

@@ -1,0 +1,34 @@
+info:
+  name: Post JSON
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: "{{baseUrl}}/post"
+  body:
+    type: json
+    data: |-
+      {
+        "name": "Ana",
+        "id": "{{$randomUUID}}",
+        "sentAt": "{{$isoTimestamp}}"
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: bru.setVar("echoedName", res.body.json.name);
+    - type: tests
+      code: |-
+        test("the body comes back", () => {
+          expect(res.status).to.equal(200);
+          expect(bru.getVar("echoedName")).to.equal("Ana");
+        });
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5

@@ -10,11 +10,10 @@ use eframe::egui::{
     vec2,
 };
 use thunderapi_core::Lang;
-use thunderapi_core::settings::{Settings, TerminalKind, ThemeChoice};
+use thunderapi_core::settings::{ResponseLayout, Settings, ThemeChoice};
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
 use crate::i18n::{self, tr};
-use crate::integrations::{self, Accounts, Services, SshKeys};
 use crate::shell::AppCx;
 use crate::theme::{self, Palette, palette, primary_button};
 use crate::update::{self, Checked, Install, Progress, Release};
@@ -22,10 +21,8 @@ use crate::update::{self, Checked, Install, Progress, Release};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {
     General,
-    Accounts,
-    Ssh,
-    Actions,
-    Git,
+    Network,
+    Scripts,
     Appearance,
     About,
 }
@@ -48,8 +45,6 @@ pub struct Preferences {
     updates: Updates,
     progress: Arc<Progress>,
     install: Install,
-    accounts: Accounts,
-    ssh: SshKeys,
 }
 
 impl Default for Preferences {
@@ -60,8 +55,6 @@ impl Default for Preferences {
             updates: Updates::Idle,
             progress: Arc::default(),
             install: Install::detect(),
-            accounts: Accounts::default(),
-            ssh: SshKeys::default(),
         }
     }
 }
@@ -166,11 +159,9 @@ impl Preferences {
         ui: &mut Ui,
         settings: &mut Settings,
         logo: Option<&TextureHandle>,
-        sv: &Services<'_>,
-        git: &mut GitPrefs,
+        cx: &AppCx,
         close_app: &mut bool,
     ) {
-        let cx = sv.cx;
         ScrollArea::vertical()
             .id_salt("settings-page")
             .show(ui, |ui| {
@@ -183,10 +174,8 @@ impl Preferences {
                         ui.horizontal(|ui| {
                             for (section, name) in [
                                 (Section::General, i18n::GENERAL),
-                                (Section::Git, i18n::GIT),
-                                (Section::Accounts, i18n::ACCOUNTS),
-                                (Section::Ssh, i18n::SSH_KEYS),
-                                (Section::Actions, i18n::CUSTOM_ACTIONS),
+                                (Section::Network, i18n::NETWORK),
+                                (Section::Scripts, i18n::SCRIPTS_PRIVACY),
                                 (Section::Appearance, i18n::APPEARANCE),
                                 (Section::About, i18n::ABOUT),
                             ] {
@@ -198,10 +187,8 @@ impl Preferences {
                         ui.add_space(16.0);
                         match self.section {
                             Section::General => general(ui, settings),
-                            Section::Accounts => self.accounts.ui(ui, settings, sv),
-                            Section::Ssh => self.ssh.ui(ui, settings, sv, &git.user_email),
-                            Section::Actions => integrations::custom_actions(ui, settings),
-                            Section::Git => git_section(ui, settings, git, &sv.git.exe),
+                            Section::Network => network(ui, settings),
+                            Section::Scripts => scripts(ui, settings),
                             Section::Appearance => appearance(ui, settings),
                             Section::About => self.about(ui, logo, cx, close_app),
                         }
@@ -371,6 +358,7 @@ impl Preferences {
 }
 
 fn general(ui: &mut Ui, s: &mut Settings) {
+    let p = palette(ui);
     field(ui, tr(i18n::LANGUAGE), |ui| {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut s.lang, Lang::Es, "Castellano");
@@ -381,129 +369,171 @@ fn general(ui: &mut Ui, s: &mut Settings) {
     field(ui, tr(i18n::UPDATES), |ui| {
         ui.checkbox(&mut s.check_updates, tr(i18n::CHECK_UPDATES));
     });
-}
-
-/// What the Git section shows and edits besides the settings: the version found and the
-/// global identity, saved with `git config --global` when asked.
-#[derive(Clone, Debug, Default)]
-pub struct GitPrefs {
-    /// `None` when git could not be run.
-    pub version: Option<String>,
-    pub lfs: bool,
-    pub flow: bool,
-    pub user_name: String,
-    pub user_email: String,
-    /// Set when the user saves the identity.
-    pub save_identity: bool,
-}
-
-fn terminal_field(ui: &mut Ui, s: &mut Settings, git_exe: &std::path::Path) {
-    let p = palette(ui);
-    let bash = crate::system::git_bash(git_exe);
-    field(ui, tr(i18n::TERMINAL), |ui| {
-        ui.horizontal_wrapped(|ui| {
-            for (kind, name) in [
-                (TerminalKind::Auto, tr(i18n::TERMINAL_AUTO)),
-                (TerminalKind::GitBash, "Git Bash"),
-                (TerminalKind::WindowsTerminal, "Windows Terminal"),
-                (TerminalKind::PowerShell, "PowerShell"),
-                (TerminalKind::Cmd, "cmd"),
-                (TerminalKind::Custom, tr(i18n::TERMINAL_CUSTOM)),
-            ] {
-                ui.selectable_value(&mut s.terminal_kind, kind, name);
-            }
-        });
-        if s.terminal_kind == TerminalKind::Custom {
-            ui.add_space(4.0);
-            ui.add(
-                egui::TextEdit::singleline(&mut s.terminal)
-                    .hint_text(tr(i18n::TERMINAL_HINT))
-                    .desired_width(420.0),
-            );
-        }
-        let note = match &bash {
-            Some(path) => format!("Git Bash: {}", path.display()),
-            None => tr(i18n::NO_GIT_BASH).to_owned(),
-        };
-        ui.label(RichText::new(note).small().color(p.muted));
-    });
-}
-
-fn git_section(ui: &mut Ui, s: &mut Settings, git: &mut GitPrefs, git_exe: &std::path::Path) {
-    let p = palette(ui);
-    field(ui, tr(i18n::GIT_EXECUTABLE), |ui| {
+    field(ui, tr(i18n::COLLECTIONS_FOLDER), |ui| {
         ui.add(
-            egui::TextEdit::singleline(&mut s.git_path)
-                .hint_text(tr(i18n::GIT_FROM_PATH))
+            egui::TextEdit::singleline(&mut s.collections_dir)
+                .hint_text(
+                    crate::home::default_dir(&Settings::default())
+                        .display()
+                        .to_string(),
+                )
                 .desired_width(420.0),
         );
-        match &git.version {
-            Some(version) => {
-                let mut extras = vec![format!("git {version}")];
-                if git.lfs {
-                    extras.push("LFS".into());
-                }
-                if git.flow {
-                    extras.push("git-flow".into());
-                }
-                ui.label(RichText::new(extras.join(" · ")).small().color(p.ok));
-            }
-            None => {
-                ui.label(RichText::new(tr(i18n::GIT_MISSING)).small().color(p.error));
-                ui.hyperlink_to(tr(i18n::DOWNLOAD_GIT), thunderapi_git::detect::DOWNLOAD_URL);
-            }
-        }
     });
-    field(ui, tr(i18n::GLOBAL_IDENTITY), |ui| {
+    field(ui, tr(i18n::EDITOR), |ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut s.editor)
+                .hint_text(tr(i18n::EDITOR_HINT))
+                .desired_width(420.0),
+        );
+    });
+    field(ui, tr(i18n::UNSAVED_CHANGES), |ui| {
+        ui.checkbox(&mut s.confirm_unsaved, tr(i18n::CONFIRM_UNSAVED));
+    });
+    ui.label(
+        RichText::new(tr(i18n::SETTINGS_SAVED_HELP))
+            .small()
+            .color(p.muted),
+    );
+}
+
+fn network(ui: &mut Ui, s: &mut Settings) {
+    let p = palette(ui);
+    field(ui, tr(i18n::TIMEOUT), |ui| {
         ui.horizontal(|ui| {
             ui.add(
-                egui::TextEdit::singleline(&mut git.user_name)
-                    .hint_text(tr(i18n::NAME))
-                    .desired_width(200.0),
+                egui::DragValue::new(&mut s.timeout_ms)
+                    .range(0..=3_600_000)
+                    .suffix(" ms"),
             );
-            ui.add(
-                egui::TextEdit::singleline(&mut git.user_email)
-                    .hint_text("Email")
-                    .desired_width(220.0),
-            );
-            if ui.button(tr(i18n::SAVE)).clicked() {
-                git.save_identity = true;
-            }
-        });
-    });
-    for (label, value, hint) in [
-        (i18n::EDITOR, &mut s.editor, i18n::EDITOR_HINT),
-        (i18n::DIFF_TOOL, &mut s.diff_tool, i18n::TOOL_HINT),
-        (i18n::MERGE_TOOL, &mut s.merge_tool, i18n::TOOL_HINT),
-    ] {
-        field(ui, tr(label), |ui| {
-            ui.add(
-                egui::TextEdit::singleline(value)
-                    .hint_text(tr(hint))
-                    .desired_width(420.0),
-            );
-        });
-    }
-    terminal_field(ui, s, git_exe);
-    field(ui, tr(i18n::AUTO_FETCH), |ui| {
-        ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut s.auto_fetch_minutes).range(0..=240));
             ui.label(
-                RichText::new(tr(i18n::AUTO_FETCH_HELP))
+                RichText::new(tr(i18n::ZERO_NO_LIMIT))
                     .small()
                     .color(p.muted),
             );
         });
     });
-    field(ui, tr(i18n::PULL), |ui| {
-        ui.checkbox(&mut s.pull_rebase, tr(i18n::PULL_REBASE));
+    field(ui, tr(i18n::REDIRECTS), |ui| {
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut s.follow_redirects, tr(i18n::FOLLOW_REDIRECTS));
+            ui.add(
+                egui::DragValue::new(&mut s.max_redirects)
+                    .range(0..=100)
+                    .prefix(format!("{} ", tr(i18n::MAX))),
+            );
+        });
     });
-    field(ui, tr(i18n::CLONE_FOLDER), |ui| {
+    field(ui, tr(i18n::CERTIFICATES), |ui| {
+        ui.checkbox(&mut s.verify_tls, tr(i18n::VERIFY_TLS));
+        if !s.verify_tls {
+            ui.label(RichText::new(tr(i18n::TLS_OFF_HELP)).small().color(p.error));
+        }
+        ui.add_space(4.0);
+        ui.label(RichText::new(tr(i18n::CA_FILES)).small().color(p.muted));
+        let mut text = s.ca_files.join("\n");
+        if ui
+            .add(
+                egui::TextEdit::multiline(&mut text)
+                    .desired_rows(2)
+                    .desired_width(420.0)
+                    .hint_text("C:\\certs\\company-ca.pem"),
+            )
+            .changed()
+        {
+            s.ca_files = text
+                .lines()
+                .map(|l| l.trim().to_owned())
+                .filter(|l| !l.is_empty())
+                .collect();
+        }
+        ui.checkbox(&mut s.keep_default_ca, tr(i18n::KEEP_DEFAULT_CA));
+    });
+    field(ui, tr(i18n::PROXY), |ui| {
         ui.add(
-            egui::TextEdit::singleline(&mut s.clone_dir)
-                .hint_text(crate::home::default_clone_dir(&Settings::default()))
+            egui::TextEdit::singleline(&mut s.proxy)
+                .hint_text("http://proxy.local:8080")
                 .desired_width(420.0),
         );
+        ui.checkbox(&mut s.system_proxy, tr(i18n::SYSTEM_PROXY));
+    });
+    field(ui, tr(i18n::COOKIES), |ui| {
+        ui.checkbox(&mut s.store_cookies, tr(i18n::STORE_COOKIES));
+    });
+    field(ui, tr(i18n::LIMITS), |ui| {
+        egui::Grid::new("limits")
+            .num_columns(2)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                ui.label(tr(i18n::MAX_BODY));
+                ui.add(
+                    egui::DragValue::new(&mut s.max_body_mb)
+                        .range(1..=2048)
+                        .suffix(" MB"),
+                );
+                ui.end_row();
+                ui.label(tr(i18n::PRETTY_LIMIT));
+                ui.add(
+                    egui::DragValue::new(&mut s.pretty_limit_kb)
+                        .range(64..=512 * 1024)
+                        .suffix(" KB"),
+                );
+                ui.end_row();
+            });
+    });
+}
+
+fn scripts(ui: &mut Ui, s: &mut Settings) {
+    let p = palette(ui);
+    field(ui, tr(i18n::SCRIPTS), |ui| {
+        ui.horizontal(|ui| {
+            ui.label(tr(i18n::SCRIPT_TIMEOUT));
+            ui.add(
+                egui::DragValue::new(&mut s.script_timeout_ms)
+                    .range(100..=600_000)
+                    .suffix(" ms"),
+            );
+        });
+        ui.checkbox(&mut s.script_network, tr(i18n::SCRIPT_NETWORK));
+        ui.label(
+            RichText::new(tr(i18n::SCRIPT_SANDBOX_HELP))
+                .small()
+                .color(p.muted),
+        );
+    });
+    field(ui, tr(i18n::HISTORY), |ui| {
+        ui.horizontal(|ui| {
+            ui.label(tr(i18n::HISTORY_LIMIT));
+            ui.add(egui::DragValue::new(&mut s.history_limit).range(0..=100_000));
+        });
+        ui.checkbox(&mut s.history_bodies, tr(i18n::HISTORY_BODIES));
+    });
+    field(ui, tr(i18n::CAPTURES), |ui| {
+        ui.horizontal(|ui| {
+            ui.label(tr(i18n::CAPTURE_LIMIT));
+            ui.add(
+                egui::DragValue::new(&mut s.capture_limit_mb)
+                    .range(1..=512)
+                    .suffix(" MB"),
+            );
+        });
+    });
+    field(ui, tr(i18n::REDACT_HEADERS), |ui| {
+        ui.label(RichText::new(tr(i18n::REDACT_HELP)).small().color(p.muted));
+        let mut text = s.redact_headers.join(", ");
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut text)
+                    .hint_text("X-Api-Key, X-Session")
+                    .desired_width(420.0),
+            )
+            .changed()
+        {
+            s.redact_headers = text
+                .split(',')
+                .map(|h| h.trim().to_owned())
+                .filter(|h| !h.is_empty())
+                .collect();
+        }
     });
 }
 
@@ -521,6 +551,21 @@ fn appearance(ui: &mut Ui, s: &mut Settings) {
                 }
             }
         });
+    });
+    field(ui, tr(i18n::RESPONSE_LAYOUT), |ui| {
+        ui.horizontal(|ui| {
+            ui.selectable_value(
+                &mut s.response_layout,
+                ResponseLayout::Right,
+                tr(i18n::LAYOUT_RIGHT),
+            );
+            ui.selectable_value(
+                &mut s.response_layout,
+                ResponseLayout::Below,
+                tr(i18n::LAYOUT_BELOW),
+            );
+        });
+        ui.checkbox(&mut s.wrap_lines, tr(i18n::WRAP_LINES));
     });
     field(ui, tr(i18n::ZOOM), |ui| {
         // Applied on release: changing the scale while dragging moves the control itself

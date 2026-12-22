@@ -1,0 +1,9 @@
+name: echo
+color: "#22c55e"
+variables:
+  - name: baseUrl
+    value: https://postman-echo.com
+  - name: user
+    value: postman
+  - name: password
+    value: password

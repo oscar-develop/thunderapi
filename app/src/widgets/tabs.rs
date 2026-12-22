@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use super::icons::{self, Icon};
-use super::list::line_job;
+
 use crate::i18n::{self, tr};
 use crate::theme::{self, palette};
 use eframe::egui::{
@@ -313,6 +313,32 @@ fn pill_width(text: &Galley) -> f32 {
     (text.size().x + 8.0).max(16.0)
 }
 
+/// One line of text cut to `width`, with no line breaks or control characters: titles of any
+/// size cost the same to lay out.
+fn line_job(
+    text: &str,
+    font: eframe::egui::FontId,
+    color: eframe::egui::Color32,
+    width: f32,
+) -> eframe::egui::text::LayoutJob {
+    let max_chars = (width / 3.0).max(1.0) as usize + 1;
+    let mut shown = String::with_capacity(max_chars.min(text.len()));
+    for c in text.chars().take(max_chars) {
+        shown.push(match c {
+            '\n' => '↵',
+            '\t' => ' ',
+            c if c.is_control() => '·',
+            c => c,
+        });
+    }
+    let mut job = eframe::egui::text::LayoutJob::single_section(
+        shown,
+        eframe::egui::TextFormat::simple(font, color),
+    );
+    job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(width.max(1.0));
+    job.break_on_newline = false;
+    job
+}
 #[cfg(test)]
 mod tests {
     use super::{count_text, move_tab};

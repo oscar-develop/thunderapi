@@ -1,0 +1,517 @@
+//! The left side of a collection: its tree of folders and requests (with their menus), or the
+//! history of the requests sent.
+
+use eframe::egui::{self, Align, Layout, RichText, Sense, TextEdit, Ui, vec2};
+use thunderapi_collection::tree::{Collection, Node, NodeKind};
+use thunderapi_collection::{Request, RequestKind};
+
+use super::dialogs::Dialog;
+use super::request::{method_color, method_short};
+use super::response::status_color;
+use super::{CollectionTab, Page, TabCx};
+use crate::i18n::{self, tr};
+use crate::theme::palette;
+use crate::widgets::icons::{self, icon_button};
+use crate::worker::Cmd;
+
+enum Action {
+    Open(String),
+    Toggle(String),
+    Dialog(Dialog),
+    FolderSettings(String),
+    Runner(String),
+    Compare(String),
+    Clone(String, String),
+    Copy(String),
+    Reveal(String),
+    Edit(String),
+    MoveUp(String),
+    MoveDown(String),
+}
+
+pub fn ui(tab: &mut CollectionTab, ui: &mut Ui, cx: &TabCx<'_>) {
+    let p = palette(ui);
+    let Some(c) = tab.collection.clone() else {
+        return;
+    };
+    let mut actions = Vec::new();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(c.name()).strong());
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if icon_button(ui, &icons::SLIDERS, tr(i18n::COLLECTION_SETTINGS)).clicked() {
+                actions.push(Action::FolderSettings(String::new()));
+            }
+            if icon_button(ui, &icons::PLUS, tr(i18n::NEW_REQUEST)).clicked() {
+                actions.push(Action::Dialog(Dialog::new_request("")));
+            }
+        });
+    });
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut tab.show_history, false, tr(i18n::REQUESTS));
+        let label = format!("{} {}", tr(i18n::HISTORY), i18n::number(tab.history.len()));
+        ui.selectable_value(&mut tab.show_history, true, label);
+    });
+    ui.add_space(4.0);
+    if tab.show_history {
+        history(tab, ui, &mut actions);
+    } else {
+        ui.add(
+            TextEdit::singleline(&mut tab.filter)
+                .hint_text(tr(i18n::FILTER_REQUESTS))
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(4.0);
+        egui::ScrollArea::vertical()
+            .id_salt("tree")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let filter = tab.filter.trim().to_lowercase();
+                let root =
+                    ui.interact(ui.max_rect(), ui.scope_id().with("tree-bg"), Sense::click());
+                root.context_menu(|ui| folder_menu(ui, "", &mut actions));
+                for node in &c.items {
+                    node_ui(tab, ui, node, 0, &filter, &mut actions);
+                }
+                if c.items.is_empty() {
+                    ui.add_space(20.0);
+                    ui.label(RichText::new(tr(i18n::EMPTY_COLLECTION)).color(p.muted));
+                }
+                if !c.problems.is_empty() {
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new(tr(i18n::UNREADABLE_FILES))
+                            .color(p.error)
+                            .small(),
+                    );
+                    for problem in &c.problems {
+                        ui.label(RichText::new(&problem.path).small().color(p.error))
+                            .on_hover_text(&problem.message);
+                    }
+                }
+            });
+    }
+    for action in actions {
+        apply(tab, &c, action, cx);
+    }
+}
+
+fn matches(node: &Node, filter: &str) -> bool {
+    if filter.is_empty() {
+        return true;
+    }
+    if node.name.to_lowercase().contains(filter) {
+        return true;
+    }
+    if let Some(r) = node.request()
+        && r.url.to_lowercase().contains(filter)
+    {
+        return true;
+    }
+    node.children().iter().any(|c| matches(c, filter))
+}
+
+fn node_ui(
+    tab: &CollectionTab,
+    ui: &mut Ui,
+    node: &Node,
+    depth: usize,
+    filter: &str,
+    actions: &mut Vec<Action>,
+) {
+    if !matches(node, filter) {
+        return;
+    }
+    let p = palette(ui);
+    let indent = 8.0 + depth as f32 * 14.0;
+    let open_here = tab
+        .active
+        .and_then(|i| tab.pages.get(i))
+        .is_some_and(|page| match page {
+            Page::Request(r) => r.id == node.id,
+            Page::Folder(f) => f.id == node.id,
+            _ => false,
+        });
+    let selected = open_here || tab.selected.as_deref() == Some(node.id.as_str());
+    let height = 24.0;
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    // Painted by hand: the row says what it is for screen readers (and the tests).
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::TreeItem, true, selected, &node.name)
+    });
+    if selected {
+        ui.painter().rect_filled(rect, 5.0, p.selection);
+    } else if response.hovered() {
+        ui.painter().rect_filled(rect, 5.0, p.hover);
+    }
+    let mut x = rect.min.x + indent;
+    let mid = rect.center().y;
+    match &node.kind {
+        NodeKind::Folder { .. } => {
+            let open = tab.expanded.contains(&node.id) || !filter.is_empty();
+            let chevron = if open {
+                &icons::CHEVRON_DOWN
+            } else {
+                &icons::CHEVRON_RIGHT
+            };
+            icons::paint(
+                ui.painter(),
+                egui::Rect::from_center_size(egui::pos2(x + 7.0, mid), vec2(14.0, 14.0)),
+                chevron,
+                p.muted,
+            );
+            x += 16.0;
+            icons::paint(
+                ui.painter(),
+                egui::Rect::from_center_size(egui::pos2(x + 7.0, mid), vec2(15.0, 15.0)),
+                &icons::FOLDER,
+                p.accent_ink,
+            );
+            x += 20.0;
+            ui.painter().text(
+                egui::pos2(x, mid),
+                egui::Align2::LEFT_CENTER,
+                &node.name,
+                crate::theme::body(),
+                p.ink,
+            );
+            if response.clicked() {
+                actions.push(Action::Toggle(node.id.clone()));
+            }
+            response.context_menu(|ui| {
+                folder_menu(ui, &node.id, actions);
+                ui.separator();
+                common_menu(ui, node, actions);
+            });
+            if open {
+                for child in node.children() {
+                    node_ui(tab, ui, child, depth + 1, filter, actions);
+                }
+            }
+        }
+        NodeKind::Request { request, .. } => {
+            x += 16.0;
+            let (label, color) = if request.kind == RequestKind::Graphql {
+                ("GQL".to_owned(), p.special)
+            } else {
+                (
+                    method_short(&request.method),
+                    method_color(p, &request.method),
+                )
+            };
+            ui.painter().text(
+                egui::pos2(x, mid),
+                egui::Align2::LEFT_CENTER,
+                &label,
+                egui::FontId::monospace(10.5),
+                color,
+            );
+            x += 40.0;
+            let dirty = tab
+                .pages
+                .iter()
+                .any(|page| matches!(page, Page::Request(r) if r.id == node.id && r.dirty()));
+            let name = if dirty {
+                format!("{} •", node.name)
+            } else {
+                node.name.clone()
+            };
+            ui.painter().text(
+                egui::pos2(x, mid),
+                egui::Align2::LEFT_CENTER,
+                name,
+                crate::theme::body(),
+                p.ink,
+            );
+            let response = response.on_hover_text(&request.url);
+            if response.clicked() || response.double_clicked() {
+                actions.push(Action::Open(node.id.clone()));
+            }
+            response.context_menu(|ui| {
+                if ui.button(tr(i18n::OPEN)).clicked() {
+                    actions.push(Action::Open(node.id.clone()));
+                }
+                if ui.button(tr(i18n::RUN)).clicked() {
+                    actions.push(Action::Runner(node.id.clone()));
+                }
+                if ui.button(tr(i18n::COMPARE_THIS)).clicked() {
+                    actions.push(Action::Compare(node.id.clone()));
+                }
+                if ui.button(tr(i18n::CLONE)).clicked() {
+                    actions.push(Action::Clone(
+                        node.id.clone(),
+                        format!("{} copy", node.name),
+                    ));
+                }
+                if ui.button(tr(i18n::COPY_AS_CURL_MENU)).clicked() {
+                    actions.push(Action::Copy(node.id.clone()));
+                }
+                ui.separator();
+                common_menu(ui, node, actions);
+            });
+        }
+        NodeKind::Other { kind, .. } => {
+            x += 16.0;
+            ui.painter().text(
+                egui::pos2(x, mid),
+                egui::Align2::LEFT_CENTER,
+                kind.to_uppercase(),
+                egui::FontId::monospace(10.0),
+                p.muted,
+            );
+            x += 40.0;
+            ui.painter().text(
+                egui::pos2(x, mid),
+                egui::Align2::LEFT_CENTER,
+                &node.name,
+                crate::theme::body(),
+                p.muted,
+            );
+            response
+                .on_hover_text(tr(i18n::NOT_SUPPORTED_YET))
+                .context_menu(|ui| common_menu(ui, node, actions));
+        }
+    }
+}
+
+fn folder_menu(ui: &mut Ui, id: &str, actions: &mut Vec<Action>) {
+    if ui.button(tr(i18n::NEW_REQUEST)).clicked() {
+        actions.push(Action::Dialog(Dialog::new_request(id)));
+    }
+    if ui.button(tr(i18n::NEW_FOLDER)).clicked() {
+        actions.push(Action::Dialog(Dialog::NewFolder {
+            parent: id.to_owned(),
+            name: String::new(),
+        }));
+    }
+    if ui.button(tr(i18n::FROM_CURL)).clicked() {
+        actions.push(Action::Dialog(Dialog::Curl {
+            parent: id.to_owned(),
+            text: String::new(),
+            error: None,
+        }));
+    }
+    ui.separator();
+    if ui.button(tr(i18n::RUN)).clicked() {
+        actions.push(Action::Runner(id.to_owned()));
+    }
+    if ui.button(tr(i18n::SETTINGS)).clicked() {
+        actions.push(Action::FolderSettings(id.to_owned()));
+    }
+}
+
+fn common_menu(ui: &mut Ui, node: &Node, actions: &mut Vec<Action>) {
+    if ui.button(tr(i18n::RENAME)).clicked() {
+        actions.push(Action::Dialog(Dialog::Rename {
+            id: node.id.clone(),
+            name: node.name.clone(),
+        }));
+    }
+    if ui.button(tr(i18n::MOVE_UP)).clicked() {
+        actions.push(Action::MoveUp(node.id.clone()));
+    }
+    if ui.button(tr(i18n::MOVE_DOWN)).clicked() {
+        actions.push(Action::MoveDown(node.id.clone()));
+    }
+    if ui.button(tr(i18n::MOVE_TO)).clicked() {
+        actions.push(Action::Dialog(Dialog::Move {
+            id: node.id.clone(),
+            folder: thunderapi_collection::tree::parent_id(&node.id),
+        }));
+    }
+    if ui.button(tr(i18n::SHOW_IN_FOLDER)).clicked() {
+        actions.push(Action::Reveal(node.id.clone()));
+    }
+    if ui.button(tr(i18n::OPEN_IN_EDITOR)).clicked() {
+        actions.push(Action::Edit(node.id.clone()));
+    }
+    ui.separator();
+    if ui
+        .button(RichText::new(tr(i18n::DELETE)).color(palette(ui).error))
+        .clicked()
+    {
+        actions.push(Action::Dialog(Dialog::Delete {
+            id: node.id.clone(),
+            name: node.name.clone(),
+        }));
+    }
+}
+
+fn history(tab: &mut CollectionTab, ui: &mut Ui, actions: &mut Vec<Action>) {
+    let p = palette(ui);
+    if tab.history.is_empty() {
+        ui.add_space(20.0);
+        ui.label(RichText::new(tr(i18n::NO_HISTORY)).color(p.muted));
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tr(i18n::HISTORY_HELP)).small().color(p.muted));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.small_button(tr(i18n::CLEAR)).clicked() {
+                tab.history.clear();
+            }
+        });
+    });
+    let mut show = None;
+    egui::ScrollArea::vertical()
+        .id_salt("history")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for (i, entry) in tab.history.iter().enumerate() {
+                let sent = entry.outcome.sent.as_ref();
+                let method = sent.map(|s| s.method.clone()).unwrap_or_default();
+                let url = sent.map(|s| s.url.clone()).unwrap_or_default();
+                let response = ui
+                    .horizontal(|ui| {
+                        ui.label(RichText::new(&entry.at).small().monospace().color(p.muted));
+                        ui.label(
+                            RichText::new(method_short(&method))
+                                .small()
+                                .monospace()
+                                .color(method_color(p, &method)),
+                        );
+                        match &entry.outcome.response {
+                            Some(r) => ui.label(
+                                RichText::new(r.status.to_string())
+                                    .small()
+                                    .color(status_color(p, r.status)),
+                            ),
+                            None => ui.label(RichText::new("×").small().color(p.error)),
+                        };
+                        ui.add(
+                            egui::Label::new(RichText::new(&entry.name).small())
+                                .truncate()
+                                .sense(Sense::click()),
+                        )
+                    })
+                    .inner;
+                let response = response.on_hover_text(format!("{url}\n{}", entry.environment));
+                if response.clicked() {
+                    show = Some(i);
+                }
+            }
+        });
+    if let Some(i) = show
+        && let Some(entry) = tab.history.get(i)
+    {
+        let outcome = entry.outcome.clone();
+        actions.push(Action::Open(entry.id.clone()));
+        let id = entry.id.clone();
+        // The response is shown in the request's tab once it opens.
+        tab.pending_history = Some((id, outcome));
+    }
+}
+
+fn apply(tab: &mut CollectionTab, c: &Collection, action: Action, cx: &TabCx<'_>) {
+    match action {
+        Action::Open(id) => {
+            tab.selected = Some(id.clone());
+            tab.open_request(&id);
+            if let Some((hid, outcome)) = tab.pending_history.take()
+                && hid == id
+                && let Some(Page::Request(r)) = tab.active.and_then(|i| tab.pages.get_mut(i))
+            {
+                r.view.reset();
+                r.outcome = Some(outcome);
+            }
+        }
+        Action::Toggle(id) => {
+            tab.selected = Some(id.clone());
+            if !tab.expanded.remove(&id) {
+                tab.expanded.insert(id);
+            }
+        }
+        Action::Dialog(d) => tab.dialog = Some(d),
+        Action::FolderSettings(id) => tab.open_folder_settings(&id),
+        Action::Runner(id) => {
+            if c.find(&id).is_some_and(|n| !n.is_folder()) {
+                // One request in the runner: its folder, filtered to it.
+                tab.open_runner(&thunderapi_collection::tree::parent_id(&id));
+                if let Some(Page::Runner(r)) = tab.active.and_then(|i| tab.pages.get_mut(i)) {
+                    r.only = Some(id);
+                }
+            } else {
+                tab.open_runner(&id);
+            }
+        }
+        Action::Compare(id) => tab.open_compare(Some(&id)),
+        Action::Clone(id, name) => {
+            tab.open_created_next();
+            tab.send_cmd(Cmd::Clone(id, name));
+        }
+        Action::Copy(id) => {
+            tab.open_request(&id);
+            if let Some(i) = tab.active {
+                tab.copy_curl(i);
+            }
+        }
+        Action::Edit(id) => {
+            // A folder opens its folder.yml; the collection, opencollection.yml.
+            let mut path = c.path_of(&id);
+            if path.is_dir() {
+                path = path.join(if id.is_empty() {
+                    "opencollection.yml"
+                } else {
+                    "folder.yml"
+                });
+            }
+            if let Err(e) = crate::system::open_file(&cx.settings.editor, &path, &c.root) {
+                log::warn!("{}: {e}", path.display());
+            }
+        }
+        Action::Reveal(id) => {
+            let path = c.path_of(&id);
+            if let Err(e) = crate::system::reveal(&path) {
+                log::warn!("{}: {e}", path.display());
+            }
+        }
+        Action::MoveUp(id) => {
+            if let Some(ids) = reordered(c, &id, true) {
+                tab.send_cmd(Cmd::Reorder(ids));
+            }
+        }
+        Action::MoveDown(id) => {
+            if let Some(ids) = reordered(c, &id, false) {
+                tab.send_cmd(Cmd::Reorder(ids));
+            }
+        }
+    }
+}
+
+/// The ids of a folder's children in their order, with `id` moved one place.
+pub fn reordered(c: &Collection, id: &str, up: bool) -> Option<Vec<String>> {
+    let parent = thunderapi_collection::tree::parent_id(id);
+    let siblings: Vec<String> = if parent.is_empty() {
+        c.items.iter().map(|n| n.id.clone()).collect()
+    } else {
+        c.find(&parent)?
+            .children()
+            .iter()
+            .map(|n| n.id.clone())
+            .collect()
+    };
+    let at = siblings.iter().position(|s| s == id)?;
+    let to = if up { at.checked_sub(1)? } else { at + 1 };
+    if to >= siblings.len() {
+        return None;
+    }
+    let mut ids = siblings;
+    ids.swap(at, to);
+    Some(ids)
+}
+
+/// A new request named and placed as the dialog says.
+pub fn new_request(name: &str, method: &str, url: &str, graphql: bool) -> Request {
+    let mut r = Request::new(name.trim(), method, url.trim());
+    if graphql {
+        r.kind = RequestKind::Graphql;
+        r.method = "POST".into();
+        r.body = thunderapi_collection::Body::Graphql {
+            query: "query {\n  \n}".into(),
+            variables: String::new(),
+        };
+    }
+    super::request::sync_from_url(&mut r);
+    r
+}

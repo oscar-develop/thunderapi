@@ -55,11 +55,6 @@ fn syntax_for(path: &str) -> Option<&'static SyntaxReference> {
         .filter(|s| s.name != "Plain Text")
 }
 
-/// Whether there is a grammar for this file.
-pub fn supported(path: &str) -> bool {
-    syntax_for(path).is_some()
-}
-
 struct Classes {
     rules: Vec<(Scope, Tok)>,
 }
@@ -181,6 +176,6 @@ mod tests {
         assert_eq!(kind_at(1, 13), Tok::String);
         assert_eq!(kind_at(1, 22), Tok::Comment);
         assert!(lines("notes.unknown-extension", ["x"]).is_none());
-        assert!(supported("Cargo.toml") && supported("app.tsx"));
+        assert!(syntax_for("Cargo.toml").is_some() && syntax_for("app.tsx").is_some());
     }
 }

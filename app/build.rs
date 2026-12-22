@@ -15,7 +15,7 @@ fn main() {
             .set_icon("../assets/brand/icon.ico")
             .set_manifest_file("thunderapi.manifest")
             .set("ProductName", "ThunderAPI")
-            .set("FileDescription", "ThunderAPI - fast native Git client")
+            .set("FileDescription", "ThunderAPI - fast native API client")
             .set("CompanyName", "Thundercode")
             .set(
                 "LegalCopyright",

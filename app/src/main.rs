@@ -1,24 +1,21 @@
 // No console window on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod collection;
 mod devtools;
-mod gallery;
 mod highlight;
 mod home;
-mod hosting;
 mod i18n;
-mod integrations;
 mod logging;
 mod perf;
 mod preferences;
-mod remote_repos;
-mod repo;
+mod send;
 mod shell;
-mod ssh;
 mod system;
 mod theme;
 mod update;
 mod widgets;
+mod worker;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,10 +29,8 @@ use crate::shell::Shell;
 
 #[derive(Default)]
 struct Args {
-    /// Repositories to open as tabs, on top of the ones restored.
+    /// Collections to open as tabs, on top of the ones restored.
     open: Vec<PathBuf>,
-    /// Opens the components gallery instead of the repositories.
-    gallery: bool,
     /// Saves a screenshot of the window and exits.
     screenshot: Option<PathBuf>,
     config_dir: Option<PathBuf>,
@@ -43,11 +38,9 @@ struct Args {
     window: Option<[f32; 2]>,
     /// Clicks and text simulated before the screenshot.
     steps: Vec<devtools::Step>,
-    /// Shows this view of the active repository: `status`, `history` or `search`.
-    view: Option<String>,
 }
 
-const USAGE: &str = "Usage: thunderapi [<repository>...] [--open <repository>] [--view status|history|search] [--gallery] [--screenshot <file.png> [--click x,y | --double-click x,y | --right-click x,y | --type text | --drag x,y,x,y | --enter | --key ctrl+enter | --wait]...] [--window 1580x980] [--config-dir <folder>]";
+const USAGE: &str = "Usage: thunderapi [<collection>...] [--open <collection>] [--screenshot <file.png> [--click x,y | --double-click x,y | --right-click x,y | --type text | --drag x,y,x,y | --enter | --key ctrl+enter | --wait]...] [--window 1580x980] [--config-dir <folder>]";
 
 impl Args {
     fn parse(mut args: impl Iterator<Item = String>) -> anyhow::Result<Self> {
@@ -59,8 +52,6 @@ impl Args {
             };
             match arg.as_str() {
                 "--open" => parsed.open.push(PathBuf::from(value()?)),
-                "--view" => parsed.view = Some(value()?),
-                "--gallery" => parsed.gallery = true,
                 "--screenshot" => parsed.screenshot = Some(PathBuf::from(value()?)),
                 "--click" => parsed.steps.push(devtools::Step::click(&value()?)?),
                 "--double-click" => parsed.steps.push(devtools::Step::double_click(&value()?)?),
@@ -98,44 +89,14 @@ pub fn app_icon() -> Option<IconData> {
 }
 
 /// Portable mode: if there's a `data` folder next to the executable, the settings go there
-/// instead of the user's folder. Credentials stay with Git's helper or in the system keyring.
+/// instead of the user's folder. Secrets stay in the system keyring.
 fn portable_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?.join("data");
     dir.is_dir().then_some(dir)
 }
 
-/// The jobs git gives this same executable: answering a credentials question and writing the
-/// to-do list of an interactive rebase. They run without a window and exit at once.
-fn helper_mode() -> Option<i32> {
-    if let Some(code) = thunderapi_git::askpass::client() {
-        return Some(code);
-    }
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("--sequence-editor") {
-        // `--sequence-editor <prepared todo> <git's todo>`: git waits for the file to change.
-        let code = match (args.get(1), args.get(2)) {
-            (Some(from), Some(to)) => match std::fs::copy(from, to) {
-                Ok(_) => 0,
-                Err(e) => {
-                    eprintln!("thunderapi: cannot write {to}: {e}");
-                    1
-                }
-            },
-            _ => {
-                eprintln!("thunderapi: --sequence-editor <from> <to>");
-                2
-            }
-        };
-        return Some(code);
-    }
-    None
-}
-
 fn main() -> anyhow::Result<()> {
-    if let Some(code) = helper_mode() {
-        std::process::exit(code);
-    }
     let started = Instant::now();
     let args = Args::parse(std::env::args().skip(1))?;
     let dir = match args.config_dir.clone() {
@@ -170,12 +131,8 @@ fn main() -> anyhow::Result<()> {
             let secrets = Arc::new(KeyringStore::new("ThunderAPI"));
             let mut shell = Shell::new(&cc.egui_ctx, dir, secrets)?;
             shell.open_on_start = args.open.clone();
-            shell.start_view = args.view.clone();
-            if args.gallery {
-                shell.open_gallery();
-            }
-            // Screenshots and the gallery are for development: no requests to the internet.
-            shell.check_updates = !args.gallery && args.screenshot.is_none();
+            // Screenshots are for development: no requests to the internet.
+            shell.check_updates = args.screenshot.is_none();
             Ok(Box::new(ThunderApp {
                 shell,
                 started: Some(started),
@@ -232,15 +189,12 @@ mod tests {
     #[test]
     fn arguments() {
         let args = Args::parse(
-            [
-                "C:/repo", "--view", "history", "--window", "800x600", "--wait",
-            ]
-            .into_iter()
-            .map(String::from),
+            ["C:/api", "--window", "800x600", "--wait"]
+                .into_iter()
+                .map(String::from),
         )
         .unwrap();
-        assert_eq!(args.open, [std::path::PathBuf::from("C:/repo")]);
-        assert_eq!(args.view.as_deref(), Some("history"));
+        assert_eq!(args.open, [std::path::PathBuf::from("C:/api")]);
         assert_eq!(args.window, Some([800.0, 600.0]));
         assert_eq!(args.steps.len(), 1);
         assert!(Args::parse(["--nope".to_owned()].into_iter()).is_err());

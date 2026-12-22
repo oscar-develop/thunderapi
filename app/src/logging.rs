@@ -123,8 +123,7 @@ impl Log for Logger {
 /// Installs the logger. Called once, before the window opens.
 pub fn init(dir: &Path) {
     let filter = env_logger::Builder::from_env(
-        env_logger::Env::default()
-            .default_filter_or("warn,thunderapi=info,thunderapi_git=info,thunderapi_core=info"),
+        env_logger::Env::default().default_filter_or("warn,thunderapi=info,thunderapi_core=info"),
     )
     .build();
     let level = filter.filter();

@@ -1,0 +1,28 @@
+opencollection: 1.0.0
+
+info:
+  name: ThunderAPI Demo
+  version: "1"
+
+request:
+  headers:
+    - name: User-Agent
+      value: ThunderAPI-demo
+  variables:
+    - name: postsUrl
+      value: https://jsonplaceholder.typicode.com
+
+docs:
+  content: |-
+    # ThunderAPI Demo
+
+    Requests against public test APIs (httpbin.org, postman-echo.com and
+    jsonplaceholder.typicode.com). Pick the **httpbin** or **echo** environment:
+    both answer `/get`, so the comparator can put them side by side.
+  type: text/markdown
+bundled: false
+extensions:
+  bruno:
+    ignore:
+      - node_modules
+      - .git

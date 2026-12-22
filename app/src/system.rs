@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use thunderapi_core::link::Waker;
-use thunderapi_core::settings::{Settings, TerminalKind};
+
 use tokio::sync::oneshot;
 
 /// Starts a program without waiting for it. On Windows, without a console window.
@@ -126,118 +126,6 @@ pub fn open_file(editor: &str, path: &Path, dir: &Path) -> std::io::Result<()> {
     spawn(command)
 }
 
-/// Windows' "Open with" dialog for a file: the user picks the program, once or always.
-pub fn open_with(path: &Path) -> std::io::Result<()> {
-    let mut command = Command::new("rundll32.exe");
-    command
-        .arg("shell32.dll,OpenAs_RunDLL")
-        .arg(path.to_string_lossy().replace('/', "\\"));
-    command.spawn().map(drop)
-}
-
-/// Git Bash, from the Git for Windows that `git_exe` belongs to (`…\Git\cmd\git.exe`,
-/// `…\Git\mingw64\bin\git.exe`), or from the usual install folders.
-pub fn git_bash(git_exe: &Path) -> Option<PathBuf> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let resolved = if git_exe.is_absolute() {
-        Some(git_exe.to_owned())
-    } else {
-        which("git.exe")
-    };
-    let from_git = resolved.and_then(|exe| {
-        exe.ancestors()
-            .skip(1)
-            .take(4)
-            .map(|dir| dir.join("git-bash.exe"))
-            .find(|p| p.is_file())
-    });
-    from_git.or_else(|| {
-        ["ProgramFiles", "ProgramW6432", "LOCALAPPDATA"]
-            .iter()
-            .filter_map(std::env::var_os)
-            .flat_map(|base| {
-                let base = PathBuf::from(base);
-                [
-                    base.join("Git").join("git-bash.exe"),
-                    base.join("Programs").join("Git").join("git-bash.exe"),
-                ]
-            })
-            .find(|p| p.is_file())
-    })
-}
-
-/// In a new console window (cmd's `start`), a program with its arguments.
-fn console(program: &str, args: &[&str], dir: &Path) -> std::io::Result<()> {
-    let mut command = Command::new("cmd");
-    command
-        .args(["/c", "start", "", program])
-        .args(args)
-        .current_dir(dir);
-    spawn(command)
-}
-
-/// Opens a terminal in the folder, the one chosen in the settings. `Auto` is Git Bash when it
-/// is there, as in SourceTree.
-pub fn open_terminal(settings: &Settings, git_exe: &Path, dir: &Path) -> std::io::Result<()> {
-    let kind = settings.terminal_kind;
-    if kind == TerminalKind::Custom
-        && let Some(command) = user_command(&settings.terminal, dir, dir)
-    {
-        // A terminal needs its own window: no CREATE_NO_WINDOW here.
-        return { command }.spawn().map(drop);
-    }
-    if cfg!(windows) {
-        if matches!(kind, TerminalKind::Auto | TerminalKind::GitBash)
-            && let Some(bash) = git_bash(git_exe)
-        {
-            let mut command = Command::new(bash);
-            command
-                .arg(format!("--cd={}", dir.display()))
-                .current_dir(dir);
-            return command.spawn().map(drop);
-        }
-        match kind {
-            TerminalKind::PowerShell => {
-                let program = if which("pwsh.exe").is_some() {
-                    "pwsh.exe"
-                } else {
-                    "powershell.exe"
-                };
-                return console(program, &["-NoExit"], dir);
-            }
-            TerminalKind::Cmd => return console("cmd.exe", &["/K"], dir),
-            _ => {}
-        }
-        if which("wt.exe").is_some() {
-            let mut command = Command::new("wt.exe");
-            command.arg("-d").arg(dir);
-            return command.spawn().map(drop);
-        }
-        let mut command = Command::new("cmd");
-        command
-            .args(["/c", "start", "", "cmd.exe", "/K"])
-            .current_dir(dir);
-        return spawn(command);
-    }
-    if cfg!(target_os = "macos") {
-        let mut command = Command::new("open");
-        command.args(["-a", "Terminal"]).arg(dir);
-        return command.spawn().map(drop);
-    }
-    let mut command = Command::new("x-terminal-emulator");
-    command.current_dir(dir);
-    command.spawn().map(drop)
-}
-
-fn which(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|p| p.is_file())
-}
-
 /// Asks for a folder without blocking the window.
 pub fn pick_folder(
     runtime: &tokio::runtime::Handle,
@@ -269,27 +157,6 @@ pub fn pick_file(
             .add_filter(extensions.join(", "), extensions)
             .add_filter("*", &["*"])
             .pick_file()
-            .await
-            .map(|h| h.path().to_owned());
-        let _ = tx.send(picked);
-        waker();
-    });
-    rx
-}
-
-/// Asks where to save a file without blocking the window.
-pub fn save_file(
-    runtime: &tokio::runtime::Handle,
-    waker: Waker,
-    name: String,
-    extension: &'static str,
-) -> oneshot::Receiver<Option<PathBuf>> {
-    let (tx, rx) = oneshot::channel();
-    runtime.spawn(async move {
-        let picked = rfd::AsyncFileDialog::new()
-            .set_file_name(name)
-            .add_filter(extension, &[extension])
-            .save_file()
             .await
             .map(|h| h.path().to_owned());
         let _ = tx.send(picked);

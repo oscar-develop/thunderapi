@@ -1,0 +1,9 @@
+name: httpbin
+color: "#f59e0b"
+variables:
+  - name: baseUrl
+    value: https://httpbin.org
+  - name: user
+    value: demo
+  - name: password
+    value: demo-password
