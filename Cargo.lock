@@ -4921,6 +4921,7 @@ dependencies = [
  "tokio-util",
  "two-face",
  "winresource",
+ "zbus",
 ]
 
 [[package]]

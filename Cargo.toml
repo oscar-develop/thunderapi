@@ -83,7 +83,7 @@ sys-locale = "0.3"
 syntect = { version = "5", default-features = false, features = ["default-syntaxes", "regex-fancy", "parsing"] }
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "macros", "io-util", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "macros", "io-util", "fs", "process"] }
 # WebSocket frames over the connection reqwest upgrades (its TLS, proxy and certificates).
 tokio-tungstenite = { version = "0.28", default-features = false }
 tokio-util = "0.7"
@@ -92,6 +92,8 @@ url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 # Reading the YAML of the collections. Writing is ours (see crates/collection/src/yaml/emit.rs).
 yaml-rust2 = "0.13"
+# The same one `rfd` uses, to ask whether there is a window to choose files.
+zbus = { version = "5", default-features = false, features = ["tokio"] }
 zeroize = "1"
 
 [workspace.lints.rust]

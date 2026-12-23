@@ -252,9 +252,9 @@ fn aws_credentials(auth: &Auth) -> Result<(String, String, String), AuthError> {
     let mut token = auth.field("sessionToken");
     let profile = auth.field("profileName");
     if key.is_empty() && !profile.is_empty() {
-        let home = std::env::var("USERPROFILE")
-            .or_else(|_| std::env::var("HOME"))
-            .unwrap_or_default();
+        // On WSL the one of Windows can be in the environment too.
+        let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let home = std::env::var_os(home).unwrap_or_default();
         let path = std::path::Path::new(&home).join(".aws").join("credentials");
         let text = std::fs::read_to_string(&path)
             .map_err(|e| AuthError::Invalid(format!("{}: {e}", path.display())))?;

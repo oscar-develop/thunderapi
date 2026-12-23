@@ -1233,7 +1233,9 @@ impl CollectionTab {
                 });
             }
             Act::PickFile(row) => {
-                if let Some(Page::Request(r)) = self.pages.get_mut(index) {
+                if let Some(Page::Request(r)) = self.pages.get_mut(index)
+                    && r.picking.is_none()
+                {
                     let rx = crate::system::pick_file(cx.runtime, Arc::clone(cx.waker), &["*"]);
                     r.picking = Some((row, rx));
                 }
@@ -1584,6 +1586,7 @@ impl CollectionTab {
         };
         match out {
             RunnerOut::Start => self.start_runner(index, cx),
+            RunnerOut::PickData if r.picking.is_some() => {}
             RunnerOut::PickData => {
                 let waker = Arc::clone(cx.waker);
                 let kinds = &["csv", "json", "txt"];

@@ -135,3 +135,21 @@ query, and hiding only the names we know would leave the others.
 
 **Global variables are a setting, and a script changes them only for the session.** They are plain text in the settings
 file, so a token that a script puts in one is not written to disk behind your back.
+
+## Linux, macOS and updates
+
+**Links, folders and terminals on Linux are opened by ThunderAPI itself** (`desktop.rs`). egui's way needs a browser inside
+Linux and says nothing when there is none, which is the usual case in WSL. There, the programs of Windows are called; if
+nothing can open an address, it is shown so it can be copied.
+
+**Each kind of installation updates itself in its own way.** The file is always checked against the release's SHA-256
+first. The .deb goes through `apt`, so that the system keeps knowing what is installed: `pkexec` asks for the password
+and, where there is none (WSL), a terminal does with `sudo`; ThunderAPI never sees it. The AppImage is written next to the
+old one and renamed over it. On macOS the .dmg is mounted, the signature of the copy is checked and the old app is only
+deleted once the new one is in its place. What can't be updated this way (.tar.gz, .msi, portable) opens the download page.
+
+**A version is only offered once its file is there.** The .dmg can take hours to arrive after the release is published; until
+`SHA256SUMS.txt` lists it, a Mac says nothing about the new version.
+
+**There are no packages for Linux or macOS yet**, so there the download page is opened. The code is the same as in ThunderGit
+and ThunderDB, and starts working the day a release brings them.

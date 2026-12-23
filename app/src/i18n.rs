@@ -52,8 +52,8 @@ pub fn count(value: usize, one: Text, many: Text) -> String {
 }
 
 macro_rules! texts {
-    ($($name:ident = $es:literal, $ca:literal, $en:literal;)*) => {
-        $(pub const $name: Text = Text::new($es, $ca, $en);)*
+    ($($(#[$attr:meta])* $name:ident = $es:literal, $ca:literal, $en:literal;)*) => {
+        $($(#[$attr])* pub const $name: Text = Text::new($es, $ca, $en);)*
     };
 }
 
@@ -488,6 +488,19 @@ texts! {
     UNSAVED_CHANGES = "Cambios sin guardar", "Canvis sense desar", "Unsaved changes";
     UNSAVED_IN = "Cambios sin guardar en:", "Canvis sense desar a:", "Unsaved changes in:";
     UPDATES = "Versiones", "Versions", "Updates";
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    NO_FILE_CHOOSER = "No se puede abrir la ventana para elegir archivos", "No es pot obrir la finestra per triar fitxers", "The window to choose files cannot be opened";
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    NO_FILE_CHOOSER_HELP = "Al sistema le falta el programa que la muestra. En Ubuntu, Debian y WSL se instala así:", "Al sistema li falta el programa que la mostra. A Ubuntu, Debian i WSL s'instal·la així:", "The system lacks the program that shows it. On Ubuntu, Debian and WSL it is installed like this:";
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    NOTHING_TO_OPEN_WITH = "No hay ningún programa para abrirlo", "No hi ha cap programa per obrir-ho", "There is no program to open it with";
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    OPEN_FAILED_HELP = "El sistema no tiene con qué abrirlo. Puedes copiar la dirección y abrirla tú.", "El sistema no té amb què obrir-ho. Pots copiar l'adreça i obrir-la tu.", "The system has nothing to open it with. You can copy the address and open it yourself.";
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    OPEN_FAILED_OUTSIDE = "No se ha podido abrir", "No s'ha pogut obrir", "It could not be opened";
+    UPDATE_ENTER = "No se ha podido instalar. Pulsa Intro para cerrar.", "No s'ha pogut instal·lar. Prem Retorn per tancar.", "It could not be installed. Press Enter to close.";
+    UPDATE_NOT_ALLOWED = "No se ha llegado a instalar. Vuelve a intentarlo, o hazlo tú en una terminal.", "No s'ha arribat a instal·lar. Torna-ho a provar, o fes-ho tu en un terminal.", "It was not installed. Try again, or do it yourself in a terminal.";
+    UPDATE_PASSWORD = "Escribe tu contraseña en la ventana que se ha abierto para instalarla.", "Escriu la teva contrasenya a la finestra que s'ha obert per instal·lar-la.", "Type your password in the window that has opened to install it.";
     UPDATE_DOWNLOAD = "Descargar", "Descarrega", "Download";
     UPDATE_FAILED = "No se ha podido actualizar", "No s'ha pogut actualitzar", "Could not update";
     UPDATE_INSTALLING = "Instalando: ThunderAPI se cerrará y volverá a abrirse", "Instal·lant: ThunderAPI es tancarà i es tornarà a obrir", "Installing: ThunderAPI will close and open again";

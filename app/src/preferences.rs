@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, Frame, Margin, Painter, ProgressBar, Rect, Response,
@@ -42,7 +43,7 @@ enum Updates {
     Failed(String),
     Available(Release),
     Downloading(Release, oneshot::Receiver<Result<PathBuf, String>>),
-    /// Downloaded: it is installed when ThunderAPI closes.
+    /// Downloaded: ThunderAPI has to close to install it, or to open it if it is installed.
     Ready(Release, PathBuf),
     InstallFailed(Release, String),
 }
@@ -106,10 +107,10 @@ impl Preferences {
 
     /// Whether this copy can install a new version by itself.
     pub fn can_install(&self) -> bool {
-        matches!(self.install, Install::Installer { .. })
+        self.install != Install::Other
     }
 
-    /// Downloads `release`'s installer; once ready, ThunderAPI is asked to close.
+    /// Downloads `release` and installs it; once ready, ThunderAPI is asked to close.
     pub fn install(&mut self, cx: &AppCx, release: Release) {
         if !self.can_install() {
             return;
@@ -118,16 +119,17 @@ impl Preferences {
         let download = update::download(
             &cx.runtime,
             Arc::clone(&cx.waker),
+            self.install.clone(),
             release.version.clone(),
             Arc::clone(&self.progress),
         );
         self.updates = Updates::Downloading(release, download);
     }
 
-    /// The installer to run when ThunderAPI closes, with whether it is for everyone.
-    pub fn installer(&self) -> Option<(&std::path::Path, bool)> {
-        match (&self.updates, self.install) {
-            (Updates::Ready(_, path), Install::Installer { all_users }) => Some((path, all_users)),
+    /// The update to finish when ThunderAPI closes: how, and with which file.
+    pub fn update_ready(&self) -> Option<(&Install, &std::path::Path)> {
+        match &self.updates {
+            Updates::Ready(_, path) => Some((&self.install, path)),
             _ => None,
         }
     }
@@ -302,6 +304,17 @@ impl Preferences {
             }
             Updates::Downloading(release, _) => {
                 ui.label(format!("{} {}", tr(i18n::NEW_VERSION), release.version));
+                if self.progress.installing.load(Ordering::Relaxed) {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(if self.install == Install::Deb {
+                            tr(i18n::UPDATE_PASSWORD)
+                        } else {
+                            tr(i18n::UPDATE_INSTALLING)
+                        });
+                    });
+                    return;
+                }
                 ui.label(tr(i18n::DOWNLOADING));
                 let bar = match self.progress.fraction() {
                     Some(f) => ProgressBar::new(f).show_percentage(),

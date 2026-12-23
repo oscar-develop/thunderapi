@@ -114,10 +114,7 @@ pub fn default_dir(settings: &Settings) -> PathBuf {
     if !settings.collections_dir.trim().is_empty() {
         return PathBuf::from(settings.collections_dir.trim());
     }
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+    let home = crate::system::home();
     home.join("Documents").join("ThunderAPI")
 }
 
@@ -216,6 +213,10 @@ impl Home {
         waker: &Waker,
         settings: &Settings,
     ) {
+        // One at a time: only the answer of the last one would be heard.
+        if self.pick_open.is_some() {
+            return;
+        }
         self.pick_open = Some(crate::system::pick_folder(
             runtime,
             Arc::clone(waker),
@@ -224,6 +225,9 @@ impl Home {
     }
 
     pub fn import(&mut self, runtime: &tokio::runtime::Handle, waker: &Waker) {
+        if self.pick_import.is_some() {
+            return;
+        }
         self.pick_import = Some(crate::system::pick_file(
             runtime,
             Arc::clone(waker),
@@ -1018,7 +1022,7 @@ impl Home {
                     }
                 });
             });
-            if browse {
+            if browse && self.pick_folder.is_none() {
                 self.pick_folder = Some((
                     false,
                     crate::system::pick_folder(
@@ -1107,7 +1111,7 @@ impl Home {
                     }
                 });
             });
-            if browse {
+            if browse && self.pick_folder.is_none() {
                 self.pick_folder = Some((
                     true,
                     crate::system::pick_folder(
