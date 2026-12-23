@@ -4895,7 +4895,7 @@ dependencies = [
 
 [[package]]
 name = "thunderapi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "eframe",
@@ -4925,7 +4925,7 @@ dependencies = [
 
 [[package]]
 name = "thunderapi-collection"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "indexmap",
  "log",
@@ -4938,7 +4938,7 @@ dependencies = [
 
 [[package]]
 name = "thunderapi-compare"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jiff",
  "log",
@@ -4952,7 +4952,7 @@ dependencies = [
 
 [[package]]
 name = "thunderapi-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "directories",
  "keyring",
@@ -4968,7 +4968,7 @@ dependencies = [
 
 [[package]]
 name = "thunderapi-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "boa_engine",
@@ -4999,7 +4999,7 @@ dependencies = [
 
 [[package]]
 name = "thunderapi-import"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "log",
  "serde_json",
