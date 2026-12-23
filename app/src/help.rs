@@ -53,17 +53,17 @@ const TOPICS: &[Topic] = &[
             "The list and the tree of requests",
         ),
         Text::new(
-            "En la pestaña Colecciones puedes agruparlas en carpetas, plegarlas y elegir varias a la vez (casilla, Ctrl+Clic o Mayús+Clic) para abrirlas, moverlas o quitarlas de la lista. Quitarlas no borra sus archivos.\n\
+            "En la pestaña Colecciones puedes agruparlas en carpetas, plegarlas y elegir varias a la vez (casilla, Ctrl+Clic o Mayús+Clic) para abrirlas, moverlas o quitarlas de la lista. Quitarlas no borra sus archivos. Arrastra una colección a otra carpeta, o una carpeta más arriba o más abajo, para ponerlas en el orden que quieras.\n\
              Dentro de una colección, a la izquierda:\n\
              - El clic derecho en una petición o carpeta tiene ejecutar, comparar, clonar, renombrar, mover, copiar como cURL y abrir en tu editor.\n\
              - El botón junto al filtro pliega o despliega todas las carpetas.\n\
              - Ctrl+K busca una petición por su nombre, carpeta o URL y la abre.",
-            "A la pestanya Col·leccions les pots agrupar en carpetes, plegar-les i triar-ne diverses alhora (casella, Ctrl+Clic o Maj+Clic) per obrir-les, moure-les o treure-les de la llista. Treure-les no n'esborra els fitxers.\n\
+            "A la pestanya Col·leccions les pots agrupar en carpetes, plegar-les i triar-ne diverses alhora (casella, Ctrl+Clic o Maj+Clic) per obrir-les, moure-les o treure-les de la llista. Treure-les no n'esborra els fitxers. Arrossega una col·lecció a una altra carpeta, o una carpeta més amunt o més avall, per posar-les en l'ordre que vulguis.\n\
              Dins d'una col·lecció, a l'esquerra:\n\
              - El clic dret en una petició o carpeta té executar, comparar, clonar, canviar el nom, moure, copiar com a cURL i obrir al teu editor.\n\
              - El botó del costat del filtre plega o desplega totes les carpetes.\n\
              - Ctrl+K cerca una petició pel nom, la carpeta o la URL i l'obre.",
-            "In the Collections tab you can group them in folders, fold them and choose several at once (box, Ctrl+Click or Shift+Click) to open them, move them or take them off the list. That doesn't delete their files.\n\
+            "In the Collections tab you can group them in folders, fold them and choose several at once (box, Ctrl+Click or Shift+Click) to open them, move them or take them off the list. That doesn't delete their files. Drag a collection to another folder, or a folder further up or down, to put them in the order you like.\n\
              Inside a collection, on the left:\n\
              - A right click on a request or folder has run, compare, clone, rename, move, copy as cURL and open in your editor.\n\
              - The button next to the filter folds or unfolds every folder.\n\

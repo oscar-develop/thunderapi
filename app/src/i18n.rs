@@ -158,7 +158,10 @@ texts! {
     STREAM_STOPPED = "parada", "aturada", "stopped";
     UNFOLD_ALL = "Desplegar todas", "Desplega-les totes", "Expand all";
     MOVE_TO_FOLDER = "Mover a carpeta…", "Mou a una carpeta…", "Move to folder…";
-    NO_FOLDER = "Sin carpeta", "Sense carpeta", "No folder";
+    DROP_NO_FOLDER = "Suelta aquí para sacarla de la carpeta", "Deixa-la anar aquí per treure-la de la carpeta", "Drop here to take it out of its folder";
+    FOLDERS = "Carpetas", "Carpetes", "Folders";
+    FOLDER_RENAME = "Cambiar el nombre de la carpeta…", "Canvia el nom de la carpeta…", "Rename folder…";
+    OUT_OF_FOLDER = "Sacar de la carpeta", "Treu de la carpeta", "Take out of the folder";
     NO_MATCHES = "No hay coincidencias", "No hi ha coincidències", "No matches";
     SELECT = "Seleccionar", "Selecciona", "Select";
     SELECT_ALL_COLLECTIONS = "Seleccionar todas", "Selecciona-les totes", "Select all";

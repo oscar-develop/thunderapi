@@ -103,6 +103,8 @@ pub struct Settings {
     pub editor: String,
     /// Collapsed folders of the collection list.
     pub folded: BTreeSet<String>,
+    /// The folders of that list in the order the user gave them.
+    pub folder_order: Vec<String>,
 }
 
 impl Default for Settings {
@@ -139,6 +141,7 @@ impl Default for Settings {
             collections_dir: String::new(),
             editor: String::new(),
             folded: BTreeSet::new(),
+            folder_order: Vec::new(),
         }
     }
 }

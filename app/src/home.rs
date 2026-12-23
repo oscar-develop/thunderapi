@@ -6,21 +6,22 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Align, Key, Layout, Modifiers, Rect, RichText, Role, ScrollArea, Sense, Stroke,
-    StrokeKind, TextEdit, TextureHandle, Ui, WidgetInfo, pos2, vec2,
+    self, Align, Id, Key, Layout, Modifiers, Painter, Rect, RichText, Role, ScrollArea, Sense,
+    Stroke, StrokeKind, TextEdit, TextureHandle, Ui, WidgetInfo, pos2, vec2,
 };
 use thunderapi_collection::tree;
-use thunderapi_core::UiError;
 use thunderapi_core::collections::CollectionEntry;
 use thunderapi_core::link::Waker;
 use thunderapi_core::search::fold;
 use thunderapi_core::settings::Settings;
+use thunderapi_core::{UiError, folders};
 use thunderapi_import::Imported;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
 use crate::i18n::{self, tr};
-use crate::theme::{self, dialog, palette};
+use crate::theme::{self, Palette, dialog, palette};
 use crate::widgets::controls;
+use crate::widgets::drag::{self, Carry, Phase};
 use crate::widgets::icons::{self, icon_button};
 use crate::widgets::list::line_job;
 
@@ -31,6 +32,47 @@ pub enum HomeOut {
     Error(UiError),
     /// Secret values of imported environments, for the keyring: `(key, value)`.
     Secrets(Vec<(String, String)>),
+}
+
+/// How the list is arranged, kept in the settings.
+pub struct Arrangement<'a> {
+    /// The collapsed folders.
+    pub folded: &'a mut BTreeSet<String>,
+    /// The folders in the user's order.
+    pub order: &'a mut Vec<String>,
+}
+
+/// What the mouse is dragging.
+#[derive(Clone, PartialEq, Eq)]
+enum Carried {
+    Collections(Vec<PathBuf>),
+    Folder(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FolderTask {
+    Rename,
+    Up,
+    Down,
+}
+
+/// How a row of the list looks now.
+#[derive(Clone, Copy, Default)]
+struct RowLook {
+    selected: bool,
+    hot: f32,
+    ticked: f32,
+    tick_hovered: bool,
+    is_open: bool,
+}
+
+/// Of the row itself, wherever it is in the list.
+fn row_id(path: &Path) -> Id {
+    Id::unique(("collection-row", path))
+}
+
+fn folder_id(name: &str) -> Id {
+    Id::unique(("collection-folder", name))
 }
 
 struct NewCollection {
@@ -54,6 +96,7 @@ pub struct Home {
     anchor: Option<PathBuf>,
     /// The folder being typed for these collections.
     moving: Option<(Vec<PathBuf>, String)>,
+    carry: Option<Carry<Carried>>,
     new: Option<NewCollection>,
     preview: Option<ImportPreview>,
     pick_open: Option<oneshot::Receiver<Option<PathBuf>>>,
@@ -76,6 +119,79 @@ pub fn default_dir(settings: &Settings) -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     home.join("Documents").join("ThunderAPI")
+}
+
+/// Every folder there is, in the user's order.
+fn all_folders(collections: &[CollectionEntry], order: &[String]) -> Vec<String> {
+    let names = folders::ordered(collections.iter().map(|c| c.folder.as_str()), order);
+    names.into_iter().map(str::to_owned).collect()
+}
+
+fn tick_rect(row: Rect) -> Rect {
+    Rect::from_center_size(pos2(row.left() + 22.0, row.center().y), vec2(16.0, 16.0))
+}
+
+/// Paints a collection. `instead` takes the place of its name, for a card that carries several.
+fn paint_row(
+    painter: &Painter,
+    rect: Rect,
+    entry: &CollectionEntry,
+    look: RowLook,
+    instead: Option<&str>,
+    p: &Palette,
+) {
+    let (fill, border) = if look.selected {
+        (p.selection, p.accent.gamma_multiply(0.7))
+    } else {
+        (p.panel.lerp_to_gamma(p.raised, look.hot), p.line)
+    };
+    let line = Stroke::new(1.0, border);
+    painter.rect(rect, theme::RADIUS_CARD, fill, line, StrokeKind::Inside);
+    let y = rect.center().y;
+    controls::paint_check(painter, tick_rect(rect), look.ticked, look.tick_hovered, p);
+    // A tile in a colour of its own, so each collection is found at a glance.
+    let tint = controls::name_color(&entry.name, p);
+    let tile = Rect::from_center_size(pos2(rect.left() + 62.0, y), vec2(36.0, 36.0));
+    painter.rect_filled(tile, 9.0, tint.gamma_multiply(0.16));
+    icons::paint(painter, tile.shrink(8.5), &icons::REPO, tint);
+    let mut right = rect.right() - 16.0;
+    if look.is_open {
+        let fill = p.accent_ink.gamma_multiply(0.16);
+        let text = tr(i18n::OPEN_NOW);
+        right = controls::paint_pill(painter, pos2(right, y), text, p.accent_ink, fill);
+    }
+    let x = tile.right() + 14.0;
+    let width = (right - x - 12.0).max(40.0);
+    let path = match instead {
+        Some(_) => format!("{}…", entry.name),
+        None => entry.path.display().to_string(),
+    };
+    let name = instead.unwrap_or(&entry.name);
+    let name = painter.layout_job(line_job(name, theme::semibold(14.5), p.ink, width));
+    let path = painter.layout_job(line_job(&path, theme::small(), p.muted, width));
+    let top = y - (name.size().y + path.size().y + 1.0) / 2.0;
+    let path_y = top + name.size().y + 1.0;
+    painter.galley(pos2(x, top), name, p.ink);
+    painter.galley(pos2(x, path_y), path, p.muted);
+}
+
+/// The icon, the name and how many collections a folder has.
+fn paint_folder(painter: &Painter, rect: Rect, name: &str, items: usize, p: &Palette) {
+    let y = rect.center().y;
+    let icon = Rect::from_center_size(pos2(rect.left() + 73.0, y), vec2(16.0, 16.0));
+    icons::paint(painter, icon, &icons::FOLDER, p.muted);
+    let x = rect.left() + 88.0;
+    let width = (rect.right() - 66.0 - x).max(40.0);
+    let name = painter.layout_job(line_job(name, theme::semibold(13.5), p.ink, width));
+    let end = x + name.size().x + 8.0;
+    painter.galley(pos2(x, y - name.size().y / 2.0), name, p.ink);
+    painter.text(
+        pos2(end, y),
+        egui::Align2::LEFT_CENTER,
+        i18n::number(items),
+        theme::small(),
+        p.muted,
+    );
 }
 
 impl Home {
@@ -227,7 +343,7 @@ impl Home {
         collections: &[CollectionEntry],
         open: &[PathBuf],
         settings: &Settings,
-        folded: &mut BTreeSet<String>,
+        arrangement: Arrangement<'_>,
         runtime: &tokio::runtime::Handle,
         waker: &Waker,
     ) -> Vec<HomeOut> {
@@ -279,7 +395,7 @@ impl Home {
                     controls::empty_state(ui, &icons::REPO, title, hint);
                     return;
                 }
-                self.list(ui, collections, open, folded, &secondary, &mut out);
+                self.list(ui, collections, open, arrangement, &secondary, &mut out);
             });
         out
     }
@@ -308,10 +424,11 @@ impl Home {
         ui: &mut Ui,
         collections: &[CollectionEntry],
         open: &[PathBuf],
-        folded: &mut BTreeSet<String>,
+        arrangement: Arrangement<'_>,
         button: &dyn Fn(&mut Ui, &icons::Icon, &str) -> egui::Response,
         out: &mut Vec<HomeOut>,
     ) {
+        let Arrangement { folded, order } = arrangement;
         let filter = fold(self.filter.trim());
         let filtering = !filter.is_empty();
         let matches = |c: &CollectionEntry| {
@@ -321,7 +438,10 @@ impl Home {
                 || fold(&c.folder).contains(&filter)
                 || path.contains(&filter)
         };
-        let folders: BTreeSet<&str> = collections.iter().map(|c| c.folder.as_str()).collect();
+        // Those without a folder, first.
+        let names = collections.iter().map(|c| c.folder.as_str());
+        let mut folders = vec![""];
+        folders.extend(folders::ordered(names, order));
         let groups: Vec<(&str, Vec<&CollectionEntry>)> = folders
             .iter()
             .map(|folder| {
@@ -357,17 +477,145 @@ impl Home {
                 if visible.is_empty() {
                     ui.weak(tr(i18n::NO_MATCHES));
                 }
+                let mut zones: Vec<(&str, Rect)> = Vec::new();
+                let mut task = None;
                 for (folder, items) in &groups {
-                    if !folder.is_empty()
-                        && !self.folder_header(ui, folder, items, filtering, folded)
-                    {
-                        continue;
+                    let top = ui.cursor().min;
+                    let mut unfolded = true;
+                    if !folder.is_empty() {
+                        let (open, t) = self.folder_header(ui, folder, items, filtering, folded);
+                        unfolded = open;
+                        task = task.or(t.map(|t| (*folder, t)));
                     }
-                    for entry in items {
+                    for entry in items.iter().filter(|_| unfolded) {
                         self.row(ui, entry, open.contains(&entry.path), &chosen, &rows, out);
                     }
+                    let end = pos2(ui.max_rect().right(), ui.min_rect().bottom() + 2.0);
+                    zones.push((folder, Rect::from_min_max(top, end)));
                 }
+                if let Some((folder, task)) = task {
+                    self.folder_task(collections, folder, task, order);
+                }
+                self.drag_over(ui, collections, zones, order, out);
             });
+    }
+
+    fn folder_task(
+        &mut self,
+        collections: &[CollectionEntry],
+        name: &str,
+        task: FolderTask,
+        order: &mut Vec<String>,
+    ) {
+        let all = all_folders(collections, order);
+        let at = all.iter().position(|f| f == name);
+        let beside = match task {
+            FolderTask::Rename => {
+                let inside = collections.iter().filter(|c| c.folder == name);
+                self.move_to_folder(&inside.collect::<Vec<_>>());
+                return;
+            }
+            FolderTask::Up => at.and_then(|i| i.checked_sub(1)),
+            FolderTask::Down => at.map(|i| i + 1),
+        };
+        if let Some(target) = beside.and_then(|i| all.get(i)) {
+            folders::place(order, &all, name, target, task == FolderTask::Down);
+        }
+    }
+
+    /// Follows what is being dragged and, when it is dropped, does it. `zones` are the groups in
+    /// sight, with the whole place of each one.
+    fn drag_over<'a>(
+        &mut self,
+        ui: &mut Ui,
+        collections: &'a [CollectionEntry],
+        mut zones: Vec<(&'a str, Rect)>,
+        order: &mut Vec<String>,
+        out: &mut Vec<HomeOut>,
+    ) {
+        let Some(carry) = &self.carry else { return };
+        let ctx = ui.ctx().clone();
+        let phase = drag::phase(&ctx);
+        let (Some(at), Some(pointer)) = (carry.rect(&ctx), ctx.pointer_latest_pos()) else {
+            self.carry = None;
+            return;
+        };
+        if phase == Phase::Cancelled {
+            self.carry = None;
+            return;
+        }
+        drag::edge_scroll(ui);
+        let p = palette(ui);
+        match &carry.what {
+            Carried::Collections(paths) => {
+                let moving = collections.iter().filter(|c| paths.contains(&c.path));
+                let moving: Vec<&CollectionEntry> = moving.collect();
+                // Out of the folders, when nothing in sight is.
+                if moving.iter().any(|c| !c.folder.is_empty())
+                    && !zones.iter().any(|(f, _)| f.is_empty())
+                {
+                    zones.push(("", drag::no_folder_strip(ui, tr(i18n::DROP_NO_FOLDER))));
+                }
+                let target = zones
+                    .iter()
+                    .find(|(_, r)| r.y_range().contains(pointer.y))
+                    .filter(|(f, _)| moving.iter().any(|c| c.folder != *f));
+                if let Some((folder, rect)) = target {
+                    if phase == Phase::Dropped {
+                        out.push(HomeOut::SetFolder(paths.clone(), (*folder).to_owned()));
+                    } else {
+                        drag::mark_group(ui, *rect);
+                    }
+                }
+                if phase == Phase::Dropped {
+                    for path in paths {
+                        drag::land(ui, row_id(path), at);
+                    }
+                } else if let Some(first) = moving.first() {
+                    let look = RowLook {
+                        hot: 1.0,
+                        ..RowLook::default()
+                    };
+                    let several = (moving.len() > 1).then(|| {
+                        i18n::count(moving.len(), i18n::COLLECTION_ONE, i18n::COLLECTION_MANY)
+                    });
+                    drag::card(ui, at, |painter, rect| {
+                        paint_row(painter, rect, first, look, several.as_deref(), p);
+                    });
+                }
+            }
+            Carried::Folder(name) => {
+                zones.retain(|(f, _)| !f.is_empty());
+                let rects: Vec<Rect> = zones.iter().map(|(_, r)| *r).collect();
+                let from = zones.iter().position(|(f, _)| f == name);
+                let gap = drag::gap(&rects, pointer.y);
+                let moves = from.is_some_and(|from| gap != from && gap != from + 1);
+                if phase == Phase::Dropped {
+                    drag::land(ui, folder_id(name), at);
+                    if moves && let Some((target, _)) = zones.get(gap.saturating_sub(1)) {
+                        let all = all_folders(collections, order);
+                        folders::place(order, &all, name, target, gap > 0);
+                    }
+                } else {
+                    if moves {
+                        drag::mark_gap(ui, &rects, gap);
+                    }
+                    let items = collections.iter().filter(|c| c.folder == *name).count();
+                    drag::card(ui, at, |painter, rect| {
+                        painter.rect_filled(rect, 8.0, p.raised);
+                        paint_folder(painter, rect, name, items, p);
+                    });
+                }
+            }
+        }
+        if phase == Phase::Dropped {
+            self.carry = None;
+        }
+    }
+
+    /// Whether this is in the air: its row stays behind, faded.
+    fn carries(&self, what: impl Fn(&Carried) -> bool) -> bool {
+        self.carry.as_ref().is_some_and(|c| what(&c.what))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -468,7 +716,7 @@ impl Home {
     }
 
     /// The header of a folder: its box chooses everything in it, the rest collapses it. Says
-    /// whether its collections are in sight.
+    /// whether its collections are in sight, and what its menu asks for.
     fn folder_header(
         &mut self,
         ui: &mut Ui,
@@ -476,17 +724,20 @@ impl Home {
         items: &[&CollectionEntry],
         filtering: bool,
         folded: &mut BTreeSet<String>,
-    ) -> bool {
+    ) -> (bool, Option<FolderTask>) {
         let p = palette(ui);
         let unfolded = filtering || !folded.contains(folder);
         ui.add_space(4.0);
-        // What the filter finds is always in sight: there is nothing to collapse meanwhile.
+        // What the filter finds is always in sight: there is nothing to collapse or arrange
+        // meanwhile.
         let sense = if filtering {
             Sense::hover()
         } else {
-            Sense::click()
+            Sense::click_and_drag()
         };
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), sense);
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+        let id = folder_id(folder);
+        let response = ui.interact(rect, id, sense);
         response.widget_info(|| WidgetInfo::selected(Role::Button, !filtering, unfolded, folder));
         let left = Rect::from_min_size(rect.min, vec2(42.0, rect.height()));
         let tick = ui.interact(left, response.id.with("tick"), Sense::click());
@@ -510,8 +761,32 @@ impl Home {
         } else if response.clicked() && !folded.remove(folder) {
             folded.insert(folder.to_owned());
         }
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            let what = Carried::Folder(folder.to_owned());
+            self.carry = Some(Carry::new(ui, &response, what));
+        }
+        let mut task = None;
+        if !filtering {
+            controls::context_menu(&response, |ui| {
+                for (text, t) in [
+                    (i18n::FOLDER_RENAME, FolderTask::Rename),
+                    (i18n::MOVE_UP, FolderTask::Up),
+                    (i18n::MOVE_DOWN, FolderTask::Down),
+                ] {
+                    if ui.button(tr(text)).clicked() {
+                        task = Some(t);
+                        ui.close();
+                    }
+                }
+            });
+        }
 
-        let painter = ui.painter();
+        let mut painter = ui.painter().clone();
+        if self.carries(|c| matches!(c, Carried::Folder(f) if f == folder)) {
+            painter.set_opacity(drag::LEFT_BEHIND);
+        }
+        let painter = &painter;
+        let rect = drag::glide(ui, id, rect);
         let y = rect.center().y;
         if (response.hovered() && !filtering) || response.has_focus() {
             painter.rect_filled(rect, 8.0, p.raised);
@@ -533,21 +808,8 @@ impl Home {
             &icons::CHEVRON_RIGHT
         };
         icons::paint(painter, square(rect.left() + 52.0, 13.0), arrow, p.muted);
-        let icon = square(rect.left() + 73.0, 16.0);
-        icons::paint(painter, icon, &icons::FOLDER, p.muted);
-        let x = rect.left() + 88.0;
-        let width = (rect.right() - 66.0 - x).max(40.0);
-        let name = painter.layout_job(line_job(folder, theme::semibold(13.5), p.ink, width));
-        let end = x + name.size().x + 8.0;
-        painter.galley(pos2(x, y - name.size().y / 2.0), name, p.ink);
-        painter.text(
-            pos2(end, y),
-            egui::Align2::LEFT_CENTER,
-            i18n::number(items.len()),
-            theme::small(),
-            p.muted,
-        );
-        unfolded
+        paint_folder(painter, rect, folder, items.len(), p);
+        (unfolded, task)
     }
 
     /// A collection: a click opens it, and its box (or Ctrl and Shift) chooses it.
@@ -561,8 +823,10 @@ impl Home {
         out: &mut Vec<HomeOut>,
     ) {
         let p = palette(ui);
-        let (rect, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::click());
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
+        // Its own id, not the one of its place: it is the same row wherever it goes.
+        let id = row_id(&entry.path);
+        let response = ui.interact(rect, id, Sense::click_and_drag());
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &entry.name));
         let selected = self.picked.contains(&entry.path);
         // Easier to hit than what is painted: the whole left end of the row.
@@ -572,49 +836,32 @@ impl Home {
             let label = format!("{} {}", tr(i18n::SELECT), entry.name);
             WidgetInfo::selected(Role::CheckBox, true, selected, label)
         });
-        let over = response.contains_pointer();
+        let over = response.contains_pointer() && self.carry.is_none();
         let hot = ui.ctx().animate_bool_with_time(response.id, over, 0.1);
         let ticked = ui.ctx().animate_bool_with_time(tick.id, selected, 0.1);
-        let painter = ui.painter();
-        let (fill, border) = if selected {
-            (p.selection, p.accent.gamma_multiply(0.7))
-        } else {
-            (p.panel.lerp_to_gamma(p.raised, hot), p.line)
+        let mut painter = ui.painter().clone();
+        if self.carries(|c| matches!(c, Carried::Collections(l) if l.contains(&entry.path))) {
+            painter.set_opacity(drag::LEFT_BEHIND);
+        }
+        let painter = &painter;
+        let rect = drag::glide(ui, id, rect);
+        let look = RowLook {
+            selected,
+            hot,
+            ticked,
+            tick_hovered: tick.hovered(),
+            is_open,
         };
-        let line = Stroke::new(1.0, border);
-        painter.rect(rect, theme::RADIUS_CARD, fill, line, StrokeKind::Inside);
-        let y = rect.center().y;
-        let at = Rect::from_center_size(pos2(rect.left() + 22.0, y), vec2(16.0, 16.0));
-        controls::paint_check(painter, at, ticked, tick.hovered(), p);
+        paint_row(painter, rect, entry, look, None, p);
         if tick.has_focus() || response.has_focus() {
             let (around, radius) = if tick.has_focus() {
-                (at.expand(3.0), 6.0)
+                (tick_rect(rect).expand(3.0), 6.0)
             } else {
                 (rect, f32::from(theme::RADIUS_CARD))
             };
             let line = Stroke::new(1.5, p.accent);
             painter.rect_stroke(around, radius, line, StrokeKind::Outside);
         }
-        // A tile in a colour of its own, so each collection is found at a glance.
-        let tint = controls::name_color(&entry.name, p);
-        let tile = Rect::from_center_size(pos2(rect.left() + 62.0, y), vec2(36.0, 36.0));
-        painter.rect_filled(tile, 9.0, tint.gamma_multiply(0.16));
-        icons::paint(painter, tile.shrink(8.5), &icons::REPO, tint);
-        let mut right = rect.right() - 16.0;
-        if is_open {
-            let fill = p.accent_ink.gamma_multiply(0.16);
-            let text = tr(i18n::OPEN_NOW);
-            right = controls::paint_pill(painter, pos2(right, y), text, p.accent_ink, fill);
-        }
-        let x = tile.right() + 14.0;
-        let width = (right - x - 12.0).max(40.0);
-        let path = entry.path.display().to_string();
-        let name = painter.layout_job(line_job(&entry.name, theme::semibold(14.5), p.ink, width));
-        let path = painter.layout_job(line_job(&path, theme::small(), p.muted, width));
-        let top = y - (name.size().y + path.size().y + 1.0) / 2.0;
-        let path_y = top + name.size().y + 1.0;
-        painter.galley(pos2(x, top), name, p.ink);
-        painter.galley(pos2(x, path_y), path, p.muted);
 
         let mods = ui.input(|i| i.modifiers);
         if tick.clicked() || (response.clicked() && (mods.command || mods.shift)) {
@@ -627,6 +874,9 @@ impl Home {
         let one = [entry];
         let targets = if several { chosen } else { &one };
         let paths = || targets.iter().map(|c| c.path.clone()).collect::<Vec<_>>();
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            self.carry = Some(Carry::new(ui, &response, Carried::Collections(paths())));
+        }
         controls::context_menu(&response, |ui| {
             if several {
                 let text = i18n::count(chosen.len(), i18n::COLLECTION_ONE, i18n::COLLECTION_MANY);
@@ -654,14 +904,16 @@ impl Home {
         });
     }
 
-    /// Asks for the folder of the collections being moved. `folders` are the ones there are, to
-    /// choose without typing.
+    /// Asks for the folder of the collections being moved, or to choose one of those there are
+    /// with a click.
     pub fn folder_dialog(
         &mut self,
         ctx: &egui::Context,
-        folders: &BTreeSet<String>,
+        collections: &[CollectionEntry],
+        order: &[String],
     ) -> Option<HomeOut> {
         let (paths, folder) = self.moving.as_mut()?;
+        let folders = all_folders(collections, order);
         let (mut save, mut close) = (false, false);
         let modal = dialog(ctx, "collection-folder").show(ctx, |ui| {
             ui.set_width(360.0);
@@ -671,7 +923,7 @@ impl Home {
             ui.add_space(6.0);
             let field = ui.add(
                 TextEdit::singleline(folder)
-                    .hint_text(tr(i18n::NO_FOLDER))
+                    .hint_text(tr(i18n::NEW_FOLDER))
                     .desired_width(f32::INFINITY),
             );
             // Enter is read before asking for the focus again, which would hide that it was lost.
@@ -680,15 +932,28 @@ impl Home {
             }
             field.request_focus();
             if !folders.is_empty() {
-                ui.add_space(4.0);
-                ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for name in folders {
-                            if ui.add(controls::small_button(name)).clicked() {
-                                folder.clone_from(name);
-                            }
+                ui.add_space(8.0);
+                let p = palette(ui);
+                ui.label(RichText::new(tr(i18n::FOLDERS)).small().color(p.muted));
+                ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let inside = |f: &str| {
+                        let mut moved = collections.iter().filter(|c| paths.contains(&c.path));
+                        moved.all(|c| c.folder == f)
+                    };
+                    for name in &folders {
+                        if controls::nav_item(ui, &icons::FOLDER, name, inside(name)).clicked() {
+                            folder.clone_from(name);
+                            save = true;
                         }
-                    });
+                    }
+                    if !inside("")
+                        && controls::nav_item(ui, &icons::CLOSE, tr(i18n::OUT_OF_FOLDER), false)
+                            .clicked()
+                    {
+                        folder.clear();
+                        save = true;
+                    }
                 });
             }
             ui.add_space(10.0);

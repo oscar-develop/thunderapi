@@ -106,6 +106,11 @@ other systems, egui's own font is used.
 one asks first. Removing never deletes files. Folders stay collapsed between sessions; while there is a filter they are
 all shown open, so nothing it finds is hidden.
 
+**Folders are a name in each collection, and their order a list apart.** An empty folder doesn't exist. Folders never
+arranged go at the end, by name, and collections without a folder are always on top. Dragging is painted by the list, not
+by egui's drag and drop: the row follows the mouse as a card and the others slide to their new place, so each row has an
+id of its own.
+
 **Searches ignore capitals and accents**, so `logistica` finds `Logística` (`search.rs` in the core).
 
 **The Help is inside Settings, written in the app.** It explains each feature in the three languages with no page to

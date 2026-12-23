@@ -43,7 +43,7 @@ pub enum StorageCmd {
     Load {
         first_lang: Lang,
     },
-    SaveSettings(Settings),
+    SaveSettings(Box<Settings>),
     SaveCollections(Vec<CollectionEntry>),
     SaveSession(Session),
     LoadSecret(String),

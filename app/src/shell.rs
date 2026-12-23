@@ -16,12 +16,12 @@ use thunderapi_core::link::{Poll, RequestId, Waker};
 use thunderapi_core::secrets::{Secret, SecretStore};
 use thunderapi_core::settings::Settings;
 use thunderapi_core::storage::{Storage, StorageCmd, StorageEvt};
-use thunderapi_core::{Lang, UiError};
+use thunderapi_core::{Lang, UiError, folders};
 use thunderapi_engine::http::Clients;
 use tokio::sync::oneshot;
 
 use crate::collection::{CollectionTab, Out, TabCx};
-use crate::home::{Home, HomeOut};
+use crate::home::{Arrangement, Home, HomeOut};
 use crate::i18n::{self, tr};
 use crate::perf::Perf;
 use crate::preferences::{Preferences, Section};
@@ -504,11 +504,7 @@ impl Shell {
                 }
                 HomeOut::Remove(paths) => self.remove_collections(&paths),
                 HomeOut::SetFolder(paths, folder) => {
-                    for entry in &mut self.collections {
-                        if paths.contains(&entry.path) {
-                            entry.folder.clone_from(&folder);
-                        }
-                    }
+                    self.set_folder(&paths, &folder);
                     self.send(StorageCmd::SaveCollections(self.collections.clone()));
                 }
                 HomeOut::Error(error) => self.notices.error(error),
@@ -518,6 +514,32 @@ impl Shell {
                     }
                 }
             }
+        }
+    }
+
+    /// Moves collections to a folder. If they were all of theirs and this one is new, the folder
+    /// has only changed its name: it keeps its place, and it stays collapsed if it was.
+    fn set_folder(&mut self, paths: &[PathBuf], folder: &str) {
+        let new = !self.collections.iter().any(|c| c.folder == folder);
+        let mut left = std::collections::BTreeSet::new();
+        let moved = self.collections.iter_mut();
+        for entry in moved.filter(|c| paths.contains(&c.path)) {
+            left.insert(std::mem::replace(&mut entry.folder, folder.to_owned()));
+        }
+        if let Some(old) = left.pop_first()
+            && left.is_empty()
+            && new
+            && !old.is_empty()
+            && !folder.is_empty()
+            && !self.collections.iter().any(|c| c.folder == old)
+        {
+            folders::rename(&mut self.settings.folder_order, &old, folder);
+            if self.settings.folded.remove(&old) {
+                self.settings.folded.insert(folder.to_owned());
+            }
+            self.send(StorageCmd::SaveSettings(Box::new(
+                self.settings.clone().sanitized(),
+            )));
         }
     }
 
@@ -841,18 +863,25 @@ impl Shell {
                 Active::Home => {
                     let open: Vec<PathBuf> = self.tabs.iter().map(|t| t.path.clone()).collect();
                     let mut folded = self.settings.folded.clone();
+                    let mut order = self.settings.folder_order.clone();
                     let outs = self.home.ui(
                         ui,
                         &self.collections,
                         &open,
                         &self.settings,
-                        &mut folded,
+                        Arrangement {
+                            folded: &mut folded,
+                            order: &mut order,
+                        },
                         &self.cx.runtime,
                         &self.cx.waker,
                     );
-                    if folded != self.settings.folded {
+                    if folded != self.settings.folded || order != self.settings.folder_order {
                         self.settings.folded = folded;
-                        self.send(StorageCmd::SaveSettings(self.settings.clone().sanitized()));
+                        self.settings.folder_order = order;
+                        self.send(StorageCmd::SaveSettings(Box::new(
+                            self.settings.clone().sanitized(),
+                        )));
                     }
                     self.home_outputs(outs);
                 }
@@ -914,9 +943,8 @@ impl Shell {
             }
         }
         self.home.dialogs(ctx, &self.cx.runtime, &self.cx.waker);
-        let folders = self.collections.iter().map(|c| c.folder.clone());
-        let folders = folders.filter(|f| !f.is_empty()).collect();
-        if let Some(out) = self.home.folder_dialog(ctx, &folders) {
+        let order = &self.settings.folder_order;
+        if let Some(out) = self.home.folder_dialog(ctx, &self.collections, order) {
             self.home_outputs(vec![out]);
         }
         if self.shortcuts_open {
@@ -1016,7 +1044,7 @@ impl Shell {
             self.prefs.install(&self.cx, release);
         } else if skip && let Some(release) = self.update.take() {
             self.settings.skipped_version = release.version;
-            self.send(StorageCmd::SaveSettings(self.settings.clone()));
+            self.send(StorageCmd::SaveSettings(Box::new(self.settings.clone())));
         } else if close || modal.should_close() {
             self.update = None;
         }
@@ -1045,7 +1073,9 @@ impl Shell {
         }
         if self.settings_unsaved && !ctx.input(|i| i.pointer.any_down()) {
             self.settings_unsaved = false;
-            self.send(StorageCmd::SaveSettings(self.settings.clone().sanitized()));
+            self.send(StorageCmd::SaveSettings(Box::new(
+                self.settings.clone().sanitized(),
+            )));
         }
     }
 }
@@ -1565,6 +1595,68 @@ mod tests {
         h.key_press(Key::Delete);
         h.run_steps(3);
         assert_eq!(listed(&mut h), ["one", "three"]);
+    }
+
+    fn drag(h: &mut Harness<'_, Option<Shell>>, from: egui::Pos2, to: egui::Pos2) {
+        h.hover_at(from);
+        h.run_steps(1);
+        h.drag_at(from);
+        h.run_steps(1);
+        for step in 1..=6 {
+            h.hover_at(from.lerp(to, step as f32 / 6.0));
+            h.run_steps(1);
+        }
+        h.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(30);
+    }
+
+    #[test]
+    fn collections_and_folders_are_dragged() {
+        let config = tempfile::tempdir().unwrap();
+        let mut h = with_collections(config.path(), &["one", "two", "three"]);
+        for (name, folder) in [("one", "A"), ("two", "B"), ("three", "C")] {
+            let entries = shell(&mut h).collections.iter();
+            let path = entries
+                .clone()
+                .find(|c| c.name == name)
+                .unwrap()
+                .path
+                .clone();
+            shell(&mut h).home_outputs(vec![HomeOut::SetFolder(vec![path], folder.into())]);
+        }
+        h.run_steps(30);
+        let center = |h: &Harness<'_, Option<Shell>>, name: &str| h.get_by_label(name).rect();
+        let (from, to) = (center(&h, "one").center(), center(&h, "C").center());
+        drag(&mut h, from, to);
+        let folder = |h: &mut Harness<'_, Option<Shell>>, name: &str| {
+            let mut entries = shell(h).collections.iter();
+            entries.find(|c| c.name == name).unwrap().folder.clone()
+        };
+        assert_eq!(folder(&mut h, "one"), "C");
+        assert!(shell(&mut h).tabs.is_empty(), "dragging doesn't open it");
+
+        let (from, to) = (center(&h, "C").center(), center(&h, "B").center_top());
+        drag(&mut h, from, to);
+        assert_eq!(shell(&mut h).settings.folder_order, ["C", "B"]);
+        assert!(center(&h, "C").top() < center(&h, "B").top());
+
+        // From the menu, and the dialog's list.
+        h.get_by_label("C").click_secondary();
+        h.run_steps(3);
+        h.get_by_label(tr(i18n::MOVE_DOWN)).click();
+        h.run_steps(30);
+        assert_eq!(shell(&mut h).settings.folder_order, ["B", "C"]);
+        tick(&mut h, "one");
+        h.get_by_label(tr(i18n::MOVE_TO_FOLDER)).click();
+        h.run_steps(3);
+        h.get_by_label(tr(i18n::OUT_OF_FOLDER)).click();
+        h.run_steps(3);
+        assert_eq!(folder(&mut h, "one"), "");
     }
 
     #[test]
