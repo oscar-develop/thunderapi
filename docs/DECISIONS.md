@@ -140,7 +140,11 @@ file, so a token that a script puts in one is not written to disk behind your ba
 
 **Links, folders and terminals on Linux are opened by ThunderAPI itself** (`desktop.rs`). egui's way needs a browser inside
 Linux and says nothing when there is none, which is the usual case in WSL. There, the programs of Windows are called; if
-nothing can open an address, it is shown so it can be copied.
+nothing can open an address, it is shown so it can be copied. The terminal goes through `rundll32`: started directly,
+`conhost` gets our input and output, shows no window and ends. Only a real WSL shows this, not a simulated one.
+
+**ThunderAPI creates the first keyring and tells the system the screen.** On WSL there is no desktop session that does either, so
+no password could be saved. The keyring asks for a password of its own the first time, and again after WSL restarts.
 
 **Each kind of installation updates itself in its own way.** The file is always checked against the release's SHA-256
 first. The .deb goes through `apt`, so that the system keeps knowing what is installed: `pkexec` asks for the password

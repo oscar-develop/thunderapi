@@ -22,5 +22,8 @@ tokio.workspace = true
 tokio-util.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service.workspace = true
+
 [lints]
 workspace = true
